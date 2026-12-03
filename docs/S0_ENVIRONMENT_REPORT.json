@@ -1,5 +1,5 @@
 {
-    "generated_at":  "2026-12-03T16:28:07+08:00",
+    "generated_at":  "2026-12-03T16:49:37+08:00",
     "stage":  "S0",
     "os":  {
                "caption":  "Microsoft Windows 11 家庭版 中文版",
@@ -17,7 +17,7 @@
                      "memory":  {
                                     "physical_installed_gb":  13.86,
                                     "os_visible_total_gb":  13.86,
-                                    "free_gb":  1.93,
+                                    "free_gb":  0.78,
                                     "hardware_reserved_gb":  0,
                                     "command":  "Get-CimInstance Win32_ComputerSystem / Win32_OperatingSystem"
                                 },
@@ -70,7 +70,7 @@
                                        "drive":  "C:",
                                        "filesystem":  "NTFS",
                                        "total_gb":  266.73,
-                                       "free_gb":  66.74,
+                                       "free_gb":  66.58,
                                        "is_project_drive":  false,
                                        "is_vault_drive":  false
                                    },
@@ -214,10 +214,10 @@
                                   }
                 },
     "issues":  [
-                   "Configuration validation status is \u0027error\u0027 (\u003cfrozen runpy\u003e:128: RuntimeWarning: \u0027src.config\u0027 found in sys.modules after import of package \u0027src\u0027, but prior to execution of \u0027src.config\u0027; this may result in unpredictable behaviour).",
+                   "Configuration validation status is \u0027error\u0027 (Invalid JSON primitive: python.exe.).",
                    "Detected NVIDIA GPU (NVIDIA GeForce RTX 3050 Ti Laptop GPU) has 4096 MiB VRAM; large unquantized ASR models risk out-of-memory errors.",
                    "CUDA inference runtime libraries are incomplete on current search paths (cuBLAS found=False, cuDNN found=False; nvcc status=not_installed).",
-                   "Measured free system memory is 1.93 GB (\u003c 4.0 GB threshold).",
+                   "Measured free system memory is 0.78 GB (\u003c 4.0 GB threshold).",
                    "Optional S1 dependency yt-dlp is currently not_installed.",
                    "Optional S1 dependency Tesseract OCR is currently not_installed."
                ],

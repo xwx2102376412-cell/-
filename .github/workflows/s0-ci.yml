@@ -25,16 +25,30 @@ jobs:
       - name: Ensure FFmpeg and FFprobe are available
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
+            $ffZip = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
+            $ffExtract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $ffZip -UseBasicParsing
+            Expand-Archive -LiteralPath $ffZip -DestinationPath $ffExtract -Force
+            $ffBin = Get-ChildItem -LiteralPath $ffExtract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+            if (-not $ffBin) { throw "Failed to locate ffmpeg.exe in archive." }
+            Add-Content -Path $env:GITHUB_PATH -Value $ffBin.DirectoryName -Encoding UTF8
+            $env:PATH = "$($ffBin.DirectoryName);$env:PATH"
           }
-          ffmpeg -version | Select-Object -First 1
-          ffprobe -version | Select-Object -First 1
+          $ErrorActionPreference = "Continue"
+          $ffOut = & ffmpeg -version 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version exited with $LASTEXITCODE" }
+          $fpOut = & ffprobe -version 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "ffprobe -version exited with $LASTEXITCODE" }
+          Write-Host (($ffOut -split "`r?`n")[0])
+          Write-Host (($fpOut -split "`r?`n")[0])
 
       - name: Bootstrap isolated workspace and temporary Obsidian Vault
         shell: powershell
         run: |
-          $TempVault = Join-Path $env:RUNNER_TEMP "ci-isolated-obsidian-vault"
+          $SiblingParent = Split-Path -Parent $env:GITHUB_WORKSPACE
+          $TempVault = Join-Path $SiblingParent "ci-isolated-obsidian-vault"
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -VaultPath $TempVault
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

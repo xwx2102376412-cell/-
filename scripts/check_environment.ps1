@@ -50,7 +50,9 @@ function Invoke-ExternalCapture {
         [Parameter(Mandatory = $true)][string]$Executable,
         [string[]]$Arguments = @()
     )
+    $prevEap = $ErrorActionPreference
     try {
+        $ErrorActionPreference = "Continue"
         $rawOutput = & $Executable @Arguments 2>&1
         $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
         $text = ($rawOutput | Out-String).Trim()
@@ -65,6 +67,8 @@ function Invoke-ExternalCapture {
             exit_code = -1
             output    = $_.Exception.Message
         }
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
 }
 
