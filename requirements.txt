@@ -1,0 +1,9 @@
+# Video-to-Obsidian S0 Base Dependencies
+# Python >= 3.11 (Verified on Python 3.12.6 in isolated .venv)
+# S1 planned dependencies (faster-whisper, yt-dlp, etc.) are intentionally omitted in S0.
+pytest==9.2.0
+colorama==0.4.6
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.0
