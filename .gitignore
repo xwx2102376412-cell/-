@@ -1,6 +1,14 @@
-﻿# Python virtual environment & bytecode
+# ============================================================================
+# Video-to-Obsidian .gitignore (Permanent Security & Privacy Gate S0-S5)
+# Enforces Section 6.4 of AGENTS.md: strictly blocks media, transcripts,
+# keyframes, Vault notes, model weights, venv, credentials, private configs,
+# unredacted reports/logs, SQLite DBs, and temporary workspace files.
+# ============================================================================
+
+# 1. Python virtual environment & caches
 .venv/
 venv/
+ENV/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -8,17 +16,22 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Local machine-specific configuration & secrets
+# 2. Private configurations, API keys, tokens & credentials
 config/settings.toml
 config/*.local.toml
+config/*.secret.toml
 .env
 .env.*
 *.pem
 *.key
+*.pfx
+*.p12
 *credentials*.json
+*secret*
+*token*.json
 *cookies*.txt
 
-# Raw media & audio files (never commit user media)
+# 3. Raw videos & audio files
 inbox/*
 !inbox/.gitkeep
 *.mp4
@@ -28,6 +41,8 @@ inbox/*
 *.avi
 *.m4v
 *.flv
+*.wmv
+*.ts
 *.mp3
 *.m4a
 *.wav
@@ -36,7 +51,57 @@ inbox/*
 *.opus
 *.flac
 
-# Intermediate transcripts, keyframes, review & runtime artefacts
+# 4. Real course subtitles & transcription data
+*.srt
+*.vtt
+*.ass
+*.ssa
+*.lrc
+*transcript*.json
+*timeline*.json
+*captions*
+
+# 5. Video keyframes & private screenshots
+frames/
+screenshots/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.bmp
+
+# 6. Formal Obsidian Knowledge Vault
+Obsidian-Knowledge-Vault/
+*Vault*/
+.obsidian/
+
+# 7. Whisper & ML model weights / caches
+data/*
+!data/.gitkeep
+models/
+*.bin
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# 8. SQLite runtime databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# 9. Runtime logs & unredacted diagnostics
+logs/*
+!logs/.gitkeep
+*.log
+*unredacted*
+
+# 10. Intermediate & temporary processing directories/files
 workspace/*
 !workspace/.gitkeep
 review/*
@@ -45,31 +110,9 @@ archive/*
 !archive/.gitkeep
 failed/*
 !failed/.gitkeep
-frames/
-*.srt
-*.vtt
-
-# Local model cache & SQLite runtime databases
-data/*
-!data/.gitkeep
-*.bin
-*.gguf
-*.onnx
-*.pt
-*.pth
-*.safetensors
-*.db
-*.sqlite
-*.sqlite3
-*.sqlite3-journal
-*.sqlite3-wal
-*.sqlite3-shm
-
-# Runtime logs (may contain local paths or sensitive runtime metadata)
-logs/*
-!logs/.gitkeep
-*.log
-
-# Private Obsidian Vault (if ever placed or linked inside repo)
-Obsidian-Knowledge-Vault/
-.obsidian/
+*.tmp
+*.temp
+*.bak
+*.swp
+Thumbs.db
+.DS_Store

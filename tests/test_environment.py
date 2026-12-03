@@ -250,3 +250,51 @@ def test_environment_report_json_valid_and_desensitized() -> None:
     if username and len(username) >= 3:
         assert username.lower() not in raw_json_text.lower(), "Raw OS username leaked in JSON report"
         assert username.lower() not in raw_md_text.lower(), "Raw OS username leaked in Markdown report"
+
+
+def test_gitignore_and_permanent_github_policy() -> None:
+    """Verify AGENTS.md records the permanent GitHub policy and .gitignore blocks all 11 forbidden categories."""
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "https://github.com/xwx2102376412-cell/-.git" in agents_md
+    assert "feat(s0): initialize project and environment" in agents_md
+
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+    forbidden_samples = [
+        ".venv/pyvenv.cfg",
+        "config/settings.toml",
+        ".env",
+        "api_secret_key.txt",
+        "inbox/lesson01.mp4",
+        "audio_raw.wav",
+        "course_subtitles.srt",
+        "video_transcript.json",
+        "frames/scene_0001.jpg",
+        "private_screen.png",
+        "Obsidian-Knowledge-Vault/01_来源笔记/note.md",
+        "data/models/ggml-medium.bin",
+        "whisper_weights.safetensors",
+        "runtime.sqlite3",
+        "logs/run.log",
+        "workspace/chunk.tmp",
+    ]
+    proc = subprocess.run(
+        [
+            git_bin,
+            "-c",
+            "core.quotepath=false",
+            "-C",
+            str(REPO_ROOT),
+            "check-ignore",
+            "--no-index",
+            *forbidden_samples,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    ignored = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    missing = set(forbidden_samples) - ignored
+    assert not missing, f"Forbidden paths NOT ignored by .gitignore: {sorted(missing)}"
+

@@ -4,8 +4,9 @@
 
 通过 Antigravity 直接发送本地视频路径、受支持的在线视频链接，或（在后续阶段按需启用）放入本地 `inbox/` 目录，系统在本地完成语音转写、关键帧提取、证据对齐、知识提炼、安全与质量审核、去重关联，并将审核通过的结构化知识安全写入 Obsidian Vault。
 
-> **当前项目阶段：S0（环境检测与项目初始化已完成）**
-> 本仓库目前仅包含环境检测、路径与边界安全底座、项目与知识库目录骨架、工程配置、上游 Skill 兼容性审计及自动化测试，尚未进入 S1 视频处理流水线实现。
+> **当前项目阶段：S0（环境检测与项目初始化已完成，等待外部阶段审核）**
+> - 指定远程代码仓库：[https://github.com/xwx2102376412-cell/-.git](https://github.com/xwx2102376412-cell/-.git)（默认分支：`main`）
+> - 本仓库仅跟踪工程源码、配置模板、自动化测试与脱敏架构/验收文档；任何原始音视频、字幕、截图、Whisper 模型权重、私人配置与正式 Obsidian Vault 均严格隔离在本地不入库。
 
 ---
 
@@ -15,6 +16,7 @@
 - **证据优先**：每一条入库知识绑定精确毫秒/秒级时间戳与关键帧证据，严格区分「来源支持」「模型推断」与「外部验证」。
 - **安全与防破坏**：视频与字幕一律视为不可信输入；不读浏览器 Cookie；不删原视频；不覆盖已有手写笔记；防 `..` 穿越与符号链接/目录联接越界。
 - **中文与空格路径友好**：全链路显式 UTF-8 编码与 `pathlib` 规范化路径处理，原生兼容 Windows 中文及空格目录。
+- **严格阶段审核门禁**：S0—S5 每阶段完成后必须通过自动化测试、脱敏检查、推送至指定 GitHub 仓库并经外部审核通过后，方可进入下一阶段。
 
 ---
 
@@ -37,15 +39,15 @@ Video-to-Obsidian/
 ├── data/                # 本地状态数据与模型缓存目录（data/models/）
 ├── tests/               # pytest 自动化验证套件
 ├── logs/                # 本地运行与审计日志
-├── docs/                # 架构设计、环境检测报告、Skill 兼容性报告与阶段验收报告
-├── AGENTS.md            # AI Agent 安全红线与行为准则
+├── docs/                # 架构设计、脱敏环境报告、Skill 兼容性报告与阶段验收报告
+├── AGENTS.md            # AI Agent 安全红线与 GitHub 阶段审核永久执行规范
 ├── README.md            # 项目说明文档
 ├── HANDOVER.md          # 阶段交接与 S1 实施手册
 ├── requirements.txt     # S0 可复现基础依赖清单
-└── .gitignore           # 隐私、媒体、缓存与本地配置忽略规则
+└── .gitignore           # 隐私、媒体、字幕、截图、模型、数据库与私有 Vault 忽略规则
 ```
 
-### 正式知识库（`Obsidian-Knowledge-Vault/`）
+### 正式知识库（`Obsidian-Knowledge-Vault/`，独立于代码仓库之外）
 
 ```text
 Obsidian-Knowledge-Vault/
@@ -73,7 +75,7 @@ Obsidian-Knowledge-Vault/
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
 ```
 
-复制并按本机实际目录调整本地配置（如已生成 `config/settings.toml` 可直接检查）：
+复制并按本机实际目录调整本地配置（`config/settings.toml` 已被 `.gitignore` 排除，不会上传）：
 
 ```powershell
 Copy-Item .\config\settings.example.toml .\config\settings.toml
@@ -85,7 +87,7 @@ Copy-Item .\config\settings.example.toml .\config\settings.toml
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check_environment.ps1
 ```
 
-生成报告位于：
+生成的脱敏报告位于：
 - `docs/S0_ENVIRONMENT_REPORT.md`
 - `docs/S0_ENVIRONMENT_REPORT.json`
 
@@ -102,17 +104,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check_environment.
 为遵守安全原则，初始化流程**不会修改 Obsidian 全局配置文件**。请按以下步骤将新建目录注册为 Obsidian 仓库（当前状态：**待用户图形界面确认**）：
 
 1. 启动 **Obsidian** 桌面客户端。
-2. 点击左下角的 **「管理仓库（Manage vaults）」** 图标（书库/切换图标）。
+2. 点击左下角的 **「管理仓库（Manage vaults）」** 图标。
 3. 在弹出窗口中点击 **「打开本地仓库（Open folder as vault）」** 旁的 **「打开（Open）」** 按钮。
-4. 选择本机建立的知识库目录（本机部署路径：`E:\Obsidian-Knowledge-Vault`），点击确认。
+4. 选择本机建立的知识库目录（如 `E:\Obsidian-Knowledge-Vault`），点击确认。
 5. 打开 `00_知识导航/知识库使用说明.md` 与 `00_知识导航/知识导航.md` 核查显示正常即可。
 
 ---
 
 ## 5. 核心文档索引
 
+- 安全边界与永久 GitHub 规范：[AGENTS.md](AGENTS.md)
 - 架构与 Whisper 部署评估：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- S0 软硬件环境实测报告：[docs/S0_ENVIRONMENT_REPORT.md](docs/S0_ENVIRONMENT_REPORT.md)
+- S0 软硬件环境实测报告（已脱敏）：[docs/S0_ENVIRONMENT_REPORT.md](docs/S0_ENVIRONMENT_REPORT.md)
 - 上游 Skill 兼容性审计报告：[docs/S0_SKILL_COMPATIBILITY_REPORT.md](docs/S0_SKILL_COMPATIBILITY_REPORT.md)
 - S0 阶段验收报告：[docs/S0_ACCEPTANCE_REPORT.md](docs/S0_ACCEPTANCE_REPORT.md)
 - 交接与 S1 推进指南：[HANDOVER.md](HANDOVER.md)
