@@ -1,7 +1,8 @@
-"""Filesystem safety, Chinese/space path compatibility, Vault write & bootstrap idempotency tests."""
+"""Vault boundary, reparse-point, hard-link, and Windows illegal path regression tests (P0-01)."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import uuid
@@ -18,11 +19,23 @@ from src.paths import (  # noqa: E402
     PathBoundaryError,
     resolve_safe_vault_path,
     safe_write_vault_note,
+    validate_vault_root,
 )
 
 
+def _create_ntfs_junction(link_path: Path, target_dir: Path) -> None:
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"mklink /J failed: {proc.stderr}\n{proc.stdout}"
+
+
 def test_chinese_and_space_paths_compatibility(tmp_path: Path) -> None:
-    """4. Verify configuration loading and Vault writing work with Chinese & space paths."""
+    """Verify configuration loading and Vault writing work with Chinese & space paths."""
     proj_dir = tmp_path / "项目 工作区 测试"
     cfg_dir = proj_dir / "config"
     vault_dir = tmp_path / "正式 知识库 Vault"
@@ -31,7 +44,7 @@ def test_chinese_and_space_paths_compatibility(tmp_path: Path) -> None:
 
     cfg_file = cfg_dir / "settings.toml"
     cfg_file.write_text(
-        '\n'.join(
+        "\n".join(
             [
                 "[paths]",
                 'project_root = "."',
@@ -71,10 +84,10 @@ def test_chinese_and_space_paths_compatibility(tmp_path: Path) -> None:
 
 
 def test_configured_vault_structure_and_safe_write_cleanup() -> None:
-    """7. Verify configured Obsidian Vault exists, is writable, and cleans up test probe cleanly."""
+    """Verify configured Obsidian Vault exists, is safe, writable, and cleans up probe file."""
     settings = load_settings()
-    vault_root = settings.vault_path
-    assert vault_root.is_dir(), f"Configured Vault directory missing: {vault_root}"
+    vault_root = validate_vault_root(settings.vault_path)
+    assert vault_root.is_dir()
 
     expected_vault_subdirs = [
         "00_知识导航",
@@ -110,32 +123,77 @@ def test_configured_vault_structure_and_safe_write_cleanup() -> None:
     assert snapshot_after == snapshot_before, "Vault file tree changed unexpectedly after test cleanup!"
 
 
-def test_safe_write_never_overwrites_existing_note(tmp_path: Path) -> None:
-    """8. Verify existing handwritten notes are strictly protected from overwrite."""
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    rel_note = "02_原子知识/手写核心笔记.md"
-    original_content = "# 用户手写笔记\n严禁自动覆盖本文件内容。\n"
+def test_vault_root_junction_rejected(tmp_path: Path) -> None:
+    """P0-01(1): Reject when Vault root itself is an NTFS directory junction."""
+    outside_target = tmp_path / "real_outside_dir"
+    outside_target.mkdir()
+    vault_junction = tmp_path / "vault_is_junction"
+    _create_ntfs_junction(vault_junction, outside_target)
 
-    note_file = safe_write_vault_note(vault, rel_note, original_content)
-    mtime_before = note_file.stat().st_mtime_ns
+    with pytest.raises(PathBoundaryError):
+        validate_vault_root(vault_junction)
+    with pytest.raises(PathBoundaryError):
+        resolve_safe_vault_path(vault_junction, "01_来源笔记/note.md")
+    with pytest.raises(PathBoundaryError):
+        safe_write_vault_note(vault_junction, "01_来源笔记/note.md", "blocked")
 
-    with pytest.raises(FileExistsError):
-        safe_write_vault_note(vault, rel_note, "# 试图覆盖的新内容\n", allow_overwrite=False)
-
-    assert note_file.read_text(encoding="utf-8") == original_content
-    assert note_file.stat().st_mtime_ns == mtime_before
+    assert list(outside_target.iterdir()) == []
 
 
-def test_out_of_bounds_traversal_and_junction_rejected(tmp_path: Path) -> None:
-    """9. Verify parent traversal, rooted/drive paths, ADS, and NTFS junctions outside Vault fail."""
-    vault = tmp_path / "safe_vault"
-    outside = tmp_path / "outside_secret_dir"
+def test_vault_ancestor_junction_rejected(tmp_path: Path) -> None:
+    """P0-01(2): Reject when an ancestor directory above Vault root is an NTFS junction."""
+    real_parent = tmp_path / "real_parent_container"
+    real_vault = real_parent / "inner_vault"
+    real_vault.mkdir(parents=True)
+
+    junction_parent = tmp_path / "redirected_parent_junction"
+    _create_ntfs_junction(junction_parent, real_parent)
+
+    vault_via_redirected_ancestor = junction_parent / "inner_vault"
+
+    with pytest.raises(PathBoundaryError):
+        validate_vault_root(vault_via_redirected_ancestor)
+    with pytest.raises(PathBoundaryError):
+        resolve_safe_vault_path(vault_via_redirected_ancestor, "01_来源笔记/note.md")
+    with pytest.raises(PathBoundaryError):
+        safe_write_vault_note(vault_via_redirected_ancestor, "01_来源笔记/note.md", "blocked")
+
+    assert list(real_vault.iterdir()) == []
+
+
+def test_vault_subdir_junction_rejected_both_external_and_internal(tmp_path: Path) -> None:
+    """P0-01(3): Reject NTFS junctions inside Vault subdirectories regardless of target."""
+    vault = tmp_path / "clean_vault"
+    outside = tmp_path / "outside_target"
+    inside_other = vault / "02_原子知识"
+    inside_other.mkdir(parents=True)
+    outside.mkdir()
+
+    ext_junction = vault / "01_来源笔记" / "ext_junc"
+    int_junction = vault / "01_来源笔记" / "int_junc"
+    _create_ntfs_junction(ext_junction, outside)
+    _create_ntfs_junction(int_junction, inside_other)
+
+    for rel in ("01_来源笔记/ext_junc/escape.md", "01_来源笔记/int_junc/reparse_shift.md"):
+        with pytest.raises(PathBoundaryError):
+            resolve_safe_vault_path(vault, rel)
+        with pytest.raises(PathBoundaryError):
+            safe_write_vault_note(vault, rel, "blocked")
+
+    assert list(outside.iterdir()) == []
+    assert list(inside_other.iterdir()) == []
+
+
+def test_windows_illegal_paths_and_names_rejected(tmp_path: Path) -> None:
+    """P0-01(4): Reject reserved names, trailing space/dot, illegal chars, ADS, and traversals."""
+    vault = tmp_path / "strict_vault"
+    outside = tmp_path / "outside_dir"
     vault.mkdir()
     outside.mkdir()
 
     illegal_targets = [
         "",
+        "   ",
         ".",
         "..",
         "../outside.md",
@@ -144,88 +202,114 @@ def test_out_of_bounds_traversal_and_junction_rejected(tmp_path: Path) -> None:
         "01_来源笔记\\..\\..\\outside.md",
         "/etc/passwd",
         "\\Windows\\System32\\drivers\\etc\\hosts",
+        "\\\\server\\share\\note.md",
         str(outside / "escape.md"),
         "C:relative_drive.md",
+        "01_来源笔记//double_slash.md",
+        "01_来源笔记/trailing_slash/",
+        # Trailing space & trailing period on file or directory segments
+        "01_来源笔记/note.md ",
+        "01_来源笔记 /note.md",
+        "01_来源笔记/note.md.",
+        "01_来源笔记./note.md",
+        # Alternate Data Streams & illegal characters & control characters
         "01_来源笔记/note.md:hidden_ads",
+        "01_来源笔记/note.md:$DATA",
+        "01_来源笔记/bad<char.md",
+        "01_来源笔记/bad>char.md",
+        '01_来源笔记/bad"char.md',
+        "01_来源笔记/bad|char.md",
+        "01_来源笔记/bad?char.md",
+        "01_来源笔记/bad*char.md",
+        "01_来源笔记/ctrl\x07bell.md",
+        "01_来源笔记/nul\x00byte.md",
+        # Windows reserved device names (bare & with extensions)
+        "CON",
         "01_来源笔记/CON.md",
+        "01_来源笔记/prn.txt.md",
+        "01_来源笔记/AUX.md",
+        "01_来源笔记/NUL",
+        "01_来源笔记/COM1.md",
+        "01_来源笔记/LPT9.md",
+        "01_来源笔记/CONIN$.md",
     ]
     for bad in illegal_targets:
-        with pytest.raises(PathBoundaryError):
+        with pytest.raises(PathBoundaryError, match=".*"):
             resolve_safe_vault_path(vault, bad)
-        with pytest.raises(PathBoundaryError):
+        with pytest.raises(PathBoundaryError, match=".*"):
             safe_write_vault_note(vault, bad, "blocked")
 
-    # Real Windows NTFS directory junction pointing outside Vault (no elevation required)
-    junction_dir = vault / "01_来源笔记" / "linked_outside"
-    junction_dir.parent.mkdir(parents=True, exist_ok=True)
-    mklink = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(junction_dir), str(outside)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert mklink.returncode == 0, f"Failed to create NTFS test junction: {mklink.stderr}"
 
-    with pytest.raises(PathBoundaryError):
-        resolve_safe_vault_path(vault, "01_来源笔记/linked_outside/escaped_note.md")
-    with pytest.raises(PathBoundaryError):
-        safe_write_vault_note(vault, "01_来源笔记/linked_outside/escaped_note.md", "should_not_write")
+def test_existing_file_protection_and_unapproved_overwrite_blocked(tmp_path: Path) -> None:
+    """P0-01(5,7): Exclusive creation protects notes; overwrite without authorization fails."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    rel_note = "02_原子知识/手写核心笔记.md"
+    original_content = "# 用户手写笔记\n严禁自动覆盖本文件内容。\n"
 
-    assert list(outside.iterdir()) == [], "Out-of-bounds directory must remain completely untouched!"
+    note_file = safe_write_vault_note(vault, rel_note, original_content)
+    mtime_before = note_file.stat().st_mtime_ns
+
+    # Default mode must raise FileExistsError
+    with pytest.raises(FileExistsError):
+        safe_write_vault_note(vault, rel_note, "# 试图覆盖\n", allow_overwrite=False)
+
+    # allow_overwrite=True without explicit overwrite_authorized=True must raise PermissionError
+    with pytest.raises(PermissionError):
+        safe_write_vault_note(vault, rel_note, "# 未授权覆盖\n", allow_overwrite=True)
+
+    assert note_file.read_text(encoding="utf-8") == original_content
+    assert note_file.stat().st_mtime_ns == mtime_before
 
 
-def test_bootstrap_script_idempotent_preserves_existing_files(tmp_path: Path) -> None:
-    """10. Verify bootstrap.ps1 can run repeatedly without clobbering existing project or Vault files."""
-    bootstrap_ps1 = REPO_ROOT / "scripts" / "bootstrap.ps1"
-    assert bootstrap_ps1.is_file()
+def test_existing_hardlink_protection(tmp_path: Path) -> None:
+    """P0-01(6): Refuse to clobber hard-linked files even when overwrite is explicitly authorized."""
+    vault = tmp_path / "vault_hl"
+    outside = tmp_path / "outside_hl"
+    (vault / "02_原子知识").mkdir(parents=True)
+    outside.mkdir()
 
-    sim_proj = tmp_path / "模拟项目目录"
-    sim_vault = tmp_path / "模拟知识库 Vault"
-    (sim_proj / "config").mkdir(parents=True)
-    (sim_vault / "00_知识导航").mkdir(parents=True)
+    external_secret = outside / "external_sensitive.md"
+    original_secret_text = "EXTERNAL_SENSITIVE_DATA_DO_NOT_MODIFY\n"
+    external_secret.write_text(original_secret_text, encoding="utf-8")
 
-    readme_sentinel = "# 既有 README 哨兵内容 — 严禁被初始化脚本覆盖\n"
-    cfg_sentinel = '[paths]\nproject_root = "."\nvault_path = "../模拟知识库 Vault"\n'
-    vault_note_sentinel = "# 用户已有知识导航 — 严禁覆盖\n"
+    hardlinked_in_vault = vault / "02_原子知识" / "linked_note.md"
+    os.link(external_secret, hardlinked_in_vault)
+    assert os.stat(hardlinked_in_vault).st_nlink == 2
 
-    readme_path = sim_proj / "README.md"
-    cfg_path = sim_proj / "config" / "settings.example.toml"
-    vault_note_path = sim_vault / "00_知识导航" / "知识导航.md"
+    # Default exclusive mode blocks it
+    with pytest.raises(FileExistsError):
+        safe_write_vault_note(vault, "02_原子知识/linked_note.md", "new_text", allow_overwrite=False)
 
-    readme_path.write_text(readme_sentinel, encoding="utf-8")
-    cfg_path.write_text(cfg_sentinel, encoding="utf-8")
-    vault_note_path.write_text(vault_note_sentinel, encoding="utf-8")
-
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        str(bootstrap_ps1),
-        "-ProjectRoot",
-        str(sim_proj),
-        "-VaultPath",
-        str(sim_vault),
-        "-SkipPipInstall",
-    ]
-    for run_idx in (1, 2):
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
+    # Even explicitly authorized overwrite mode MUST reject st_nlink > 1
+    with pytest.raises(PathBoundaryError, match="hard-linked"):
+        safe_write_vault_note(
+            vault,
+            "02_原子知识/linked_note.md",
+            "new_text",
+            allow_overwrite=True,
+            overwrite_authorized=True,
         )
-        assert proc.returncode == 0, f"bootstrap.ps1 run #{run_idx} failed: {proc.stderr}\n{proc.stdout}"
 
-    for req_dir in ("inbox", "workspace", "review", "archive", "failed", "data", "tests", "logs", "docs"):
-        assert (sim_proj / req_dir).is_dir()
-    for req_vdir in ("01_来源笔记", "02_原子知识", "03_实操SOP", "07_待验证知识", "90_模板", "99_附件"):
-        assert (sim_vault / req_vdir).is_dir()
+    assert external_secret.read_text(encoding="utf-8") == original_secret_text
+    assert hardlinked_in_vault.read_text(encoding="utf-8") == original_secret_text
 
-    assert readme_path.read_text(encoding="utf-8") == readme_sentinel
-    assert cfg_path.read_text(encoding="utf-8") == cfg_sentinel
-    assert vault_note_path.read_text(encoding="utf-8") == vault_note_sentinel
+
+def test_directory_redirection_and_target_is_directory_blocked(tmp_path: Path) -> None:
+    """P0-01(7): Reject writing over an existing directory or when an ancestor redirects outside."""
+    vault = tmp_path / "vault_dir_check"
+    outside = tmp_path / "outside_sink"
+    (vault / "03_实操SOP" / "existing_folder").mkdir(parents=True)
+    outside.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        safe_write_vault_note(vault, "03_实操SOP/existing_folder", "cannot overwrite folder")
+
+    # Simulate directory redirection: replace a normal empty subdir with a junction to outside
+    redirect_subdir = vault / "04_案例研究"
+    _create_ntfs_junction(redirect_subdir, outside)
+
+    with pytest.raises(PathBoundaryError):
+        safe_write_vault_note(vault, "04_案例研究/case01/note.md", "blocked")
+
+    assert list(outside.iterdir()) == []

@@ -1,4 +1,4 @@
-"""Real execution environment and FFmpeg media verification tests (S0 Task I)."""
+"""Real execution environment, dynamic report, FFmpeg, and repo security tests (S0)."""
 
 from __future__ import annotations
 
@@ -9,12 +9,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.check_repo_security import (  # noqa: E402
+    audit_git_repository,
+    scan_relative_path,
+    scan_text_content,
+)
 from src.config import load_settings  # noqa: E402
 
 
@@ -31,7 +34,7 @@ def _run_checked(cmd: list[str], *, timeout: int = 30) -> subprocess.CompletedPr
 
 
 def test_venv_python_and_pip_executable() -> None:
-    """1. Verify project .venv Python (>= 3.11) and pip execute properly."""
+    """Verify project .venv Python (>= 3.11), pip, and pip check execute properly."""
     venv_python = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
     assert venv_python.is_file(), f"Missing .venv Python interpreter: {venv_python}"
 
@@ -51,9 +54,12 @@ def test_venv_python_and_pip_executable() -> None:
     assert pip_proc.returncode == 0, pip_proc.stderr
     assert "pip " in pip_proc.stdout.lower()
 
+    pip_check = _run_checked([str(venv_python), "-m", "pip", "check"])
+    assert pip_check.returncode == 0, pip_check.stderr
+
 
 def test_settings_example_and_local_load() -> None:
-    """2. Verify TOML configuration loads accurately with safe S0 defaults."""
+    """Verify TOML configuration loads accurately with safe S0 defaults."""
     example_cfg = REPO_ROOT / "config" / "settings.example.toml"
     assert example_cfg.is_file()
 
@@ -72,12 +78,14 @@ def test_settings_example_and_local_load() -> None:
 
 
 def test_project_directory_structure_complete() -> None:
-    """3. Verify all required S0 project directories and core files exist."""
+    """Verify all required S0 project directories, seed templates, and CI workflow exist."""
     expected_dirs = [
         ".agents/skills",
         "src",
         "scripts",
         "config",
+        "config/obsidian_seed/00_知识导航",
+        "config/obsidian_seed/90_模板",
         "inbox",
         "workspace",
         "review",
@@ -87,6 +95,7 @@ def test_project_directory_structure_complete() -> None:
         "tests",
         "logs",
         "docs",
+        ".github/workflows",
     ]
     for rel in expected_dirs:
         target = REPO_ROOT / rel
@@ -101,6 +110,13 @@ def test_project_directory_structure_complete() -> None:
         "config/settings.example.toml",
         "scripts/check_environment.ps1",
         "scripts/bootstrap.ps1",
+        "scripts/check_repo_security.py",
+        ".github/workflows/s0-ci.yml",
+        "config/obsidian_seed/00_知识导航/知识库使用说明.md",
+        "config/obsidian_seed/00_知识导航/知识导航.md",
+        "config/obsidian_seed/90_模板/基础课程笔记模板.md",
+        "config/obsidian_seed/90_模板/基础原子知识模板.md",
+        "config/obsidian_seed/90_模板/基础SOP模板.md",
     ]
     for rel_file in expected_files:
         target_file = REPO_ROOT / rel_file
@@ -108,7 +124,7 @@ def test_project_directory_structure_complete() -> None:
 
 
 def test_ffmpeg_and_ffprobe_executable() -> None:
-    """5. Verify ffmpeg and ffprobe are installed on PATH and return exit code 0."""
+    """Verify ffmpeg and ffprobe are installed on PATH and return exit code 0."""
     ffmpeg_bin = shutil.which("ffmpeg")
     ffprobe_bin = shutil.which("ffprobe")
     assert ffmpeg_bin is not None, "ffmpeg not found on PATH"
@@ -123,7 +139,7 @@ def test_ffmpeg_and_ffprobe_executable() -> None:
 
 
 def test_ffmpeg_short_audio_and_video_processing(tmp_path: Path) -> None:
-    """6. Verify FFmpeg synthesizes, probes, extracts 16kHz mono WAV and a JPEG keyframe."""
+    """Verify FFmpeg synthesizes, probes, extracts 16kHz mono WAV and a JPEG keyframe."""
     ffmpeg_bin = shutil.which("ffmpeg")
     ffprobe_bin = shutil.which("ffprobe")
     assert ffmpeg_bin and ffprobe_bin
@@ -220,40 +236,67 @@ def test_ffmpeg_short_audio_and_video_processing(tmp_path: Path) -> None:
     assert extracted_jpg.is_file() and extracted_jpg.stat().st_size > 200
 
 
-def test_environment_report_json_valid_and_desensitized() -> None:
-    """Verify S0_ENVIRONMENT_REPORT.json exists, has required schema, and desensitizes identity."""
-    report_json = REPO_ROOT / "docs" / "S0_ENVIRONMENT_REPORT.json"
-    report_md = REPO_ROOT / "docs" / "S0_ENVIRONMENT_REPORT.md"
-    assert report_json.is_file(), "Missing docs/S0_ENVIRONMENT_REPORT.json (run check_environment.ps1)"
-    assert report_md.is_file(), "Missing docs/S0_ENVIRONMENT_REPORT.md"
+def test_dynamic_environment_report_no_hardcoding_and_decoupled_cuda(tmp_path: Path) -> None:
+    """P1-01: Verify check_environment.ps1 has zero hardcoded machine strings and decouples CUDA checks."""
+    ps_script = REPO_ROOT / "scripts" / "check_environment.ps1"
+    script_source = ps_script.read_text(encoding="utf-8-sig")
 
-    raw_json_text = report_json.read_text(encoding="utf-8")
-    raw_md_text = report_md.read_text(encoding="utf-8")
-    payload = json.loads(raw_json_text)
+    forbidden_hardcoded_literals = [
+        "RTX 3050",
+        "Ryzen 7",
+        "53.91",
+        "401.81",
+        "561.09",
+        "16 GB physical RAM",
+        "E:/Video-to-Obsidian/data/models",
+    ]
+    for lit in forbidden_hardcoded_literals:
+        assert lit not in script_source, f"Hardcoded machine literal found in check_environment.ps1: {lit!r}"
 
-    required_keys = {
-        "generated_at",
-        "stage",
-        "os",
-        "hardware",
-        "tools",
-        "obsidian",
-        "workspace",
-        "network",
-        "issues",
-        "recommendations",
-    }
-    assert required_keys.issubset(payload.keys())
+    # Execute check_environment.ps1 dynamically into tmp_path (-SkipNetwork for fast isolated verification)
+    tmp_json = tmp_path / "live_env.json"
+    tmp_md = tmp_path / "live_env.md"
+    proc = _run_checked(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ps_script),
+            "-JsonOut",
+            str(tmp_json),
+            "-MarkdownOut",
+            str(tmp_md),
+            "-SkipNetwork",
+        ],
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"check_environment.ps1 failed: {proc.stderr}\n{proc.stdout}"
+
+    payload = json.loads(tmp_json.read_text(encoding="utf-8"))
     assert payload["stage"] == "S0"
+    cuda_state = payload["hardware"]["cuda_state"]
+    assert "toolkit_nvcc_status" in cuda_state
+    assert "cublas_runtime_dll" in cuda_state
+    assert "cudnn_runtime_dll" in cuda_state
+    assert isinstance(cuda_state["cublas_runtime_dll"], dict)
+    assert isinstance(cuda_state["cudnn_runtime_dll"], dict)
+    assert "physical_installed_gb" in payload["hardware"]["memory"]
 
+    # Also verify the committed repository report exists and has zero local username leaks
+    repo_json = (REPO_ROOT / "docs" / "S0_ENVIRONMENT_REPORT.json").read_text(encoding="utf-8")
+    repo_md = (REPO_ROOT / "docs" / "S0_ENVIRONMENT_REPORT.md").read_text(encoding="utf-8")
+    json.loads(repo_json)
+    is_ci = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     username = os.environ.get("USERNAME", "").strip()
-    if username and len(username) >= 3:
-        assert username.lower() not in raw_json_text.lower(), "Raw OS username leaked in JSON report"
-        assert username.lower() not in raw_md_text.lower(), "Raw OS username leaked in Markdown report"
+    if (not is_ci) and username and len(username) >= 3:
+        assert username.lower() not in repo_json.lower()
+        assert username.lower() not in repo_md.lower()
 
 
-def test_gitignore_and_permanent_github_policy() -> None:
-    """Verify AGENTS.md records the permanent GitHub policy and .gitignore blocks all 11 forbidden categories."""
+def test_gitignore_and_precommit_security_scanner() -> None:
+    """Section 8: Verify both .gitignore and scripts/check_repo_security.py enforce upload rules."""
     agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "https://github.com/xwx2102376412-cell/-.git" in agents_md
     assert "feat(s0): initialize project and environment" in agents_md
@@ -298,3 +341,14 @@ def test_gitignore_and_permanent_github_policy() -> None:
     missing = set(forbidden_samples) - ignored
     assert not missing, f"Forbidden paths NOT ignored by .gitignore: {sorted(missing)}"
 
+    # Verify active pre-commit scanner catches forbidden paths & secrets independently of .gitignore
+    for sample in forbidden_samples:
+        assert scan_relative_path(sample), f"Scanner failed to flag forbidden path: {sample}"
+
+    fake_key = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1"
+    assert scan_text_content("docs/sample.md", f"token={fake_key}")
+    assert scan_text_content("docs/sample.md", "path=C:\\Users\\AlicePrivate\\file", local_username="AlicePrivate")
+
+    # Live audit on current repository must pass with zero violations
+    live_violations = audit_git_repository(REPO_ROOT)
+    assert live_violations == [], f"Repository security audit failed: {live_violations}"

@@ -1,5 +1,5 @@
 {
-    "generated_at":  "2026-12-03T15:19:36+08:00",
+    "generated_at":  "2026-12-03T16:28:07+08:00",
     "stage":  "S0",
     "os":  {
                "caption":  "Microsoft Windows 11 家庭版 中文版",
@@ -15,9 +15,11 @@
                                  "command":  "Get-CimInstance Win32_Processor"
                              },
                      "memory":  {
-                                    "usable_total_gb":  13.86,
-                                    "free_gb":  2.03,
-                                    "note":  "16 GB physical RAM installed (~2 GB reserved by integrated Radeon graphics)"
+                                    "physical_installed_gb":  13.86,
+                                    "os_visible_total_gb":  13.86,
+                                    "free_gb":  1.93,
+                                    "hardware_reserved_gb":  0,
+                                    "command":  "Get-CimInstance Win32_ComputerSystem / Win32_OperatingSystem"
                                 },
                      "gpus":  [
                                   {
@@ -38,6 +40,7 @@
                               ],
                      "nvidia_smi":  {
                                         "available":  true,
+                                        "exit_code":  0,
                                         "driver_version":  "561.09",
                                         "cuda_driver_support":  "12.6",
                                         "gpu_name":  "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
@@ -47,37 +50,53 @@
                                     },
                      "cuda_state":  {
                                         "driver_cuda_version":  "12.6",
-                                        "system_toolkit_present":  false,
-                                        "runtime_note":  "Driver supports CUDA 12.6; system CUDA Toolkit not installed; S1 can load wheel-scoped cuBLAS/cuDNN or fall back to CPU int8."
+                                        "toolkit_nvcc_status":  "not_installed",
+                                        "toolkit_nvcc_version":  "unknown",
+                                        "cublas_runtime_dll":  {
+                                                                   "found":  false,
+                                                                   "name":  "unknown",
+                                                                   "path":  "not_found"
+                                                               },
+                                        "cudnn_runtime_dll":  {
+                                                                  "found":  false,
+                                                                  "name":  "unknown",
+                                                                  "path":  "not_found"
+                                                              },
+                                        "venv_ctranslate2_package":  "not_installed",
+                                        "venv_faster_whisper_package":  "not_installed"
                                     },
                      "disks":  [
                                    {
                                        "drive":  "C:",
                                        "filesystem":  "NTFS",
                                        "total_gb":  266.73,
-                                       "free_gb":  67,
-                                       "is_target":  false
+                                       "free_gb":  66.74,
+                                       "is_project_drive":  false,
+                                       "is_vault_drive":  false
                                    },
                                    {
                                        "drive":  "D:",
                                        "filesystem":  "NTFS",
                                        "total_gb":  208.96,
-                                       "free_gb":  53.91,
-                                       "is_target":  false
+                                       "free_gb":  53.81,
+                                       "is_project_drive":  false,
+                                       "is_vault_drive":  false
                                    },
                                    {
                                        "drive":  "E:",
                                        "filesystem":  "NTFS",
                                        "total_gb":  605.47,
-                                       "free_gb":  401.78,
-                                       "is_target":  true
+                                       "free_gb":  393.4,
+                                       "is_project_drive":  true,
+                                       "is_vault_drive":  false
                                    },
                                    {
                                        "drive":  "F:",
                                        "filesystem":  "NTFS",
                                        "total_gb":  348.4,
-                                       "free_gb":  149.8,
-                                       "is_target":  false
+                                       "free_gb":  149.65,
+                                       "is_project_drive":  false,
+                                       "is_vault_drive":  false
                                    }
                                ]
                  },
@@ -86,6 +105,7 @@
                                         "status":  "available",
                                         "path":  "D:\\python\\python.exe",
                                         "version":  "Python 3.12.6",
+                                        "exit_code":  0,
                                         "command":  "python --version"
                                     },
                   "python_venv":  {
@@ -99,62 +119,73 @@
                               "status":  "available",
                               "path":  "C:\\Program Files\\Git\\cmd\\git.exe",
                               "version":  "git version 2.47.1.windows.1",
+                              "exit_code":  0,
                               "command":  "git --version"
                           },
                   "node":  {
                                "status":  "available",
                                "path":  "D:\\node.js\\node.exe",
                                "version":  "v24.12.0",
+                               "exit_code":  0,
                                "command":  "node --version"
                            },
                   "npm":  {
                               "status":  "available",
                               "path":  "C:\\Users\\\u003cUSER\u003e\\npm-global\\npm.cmd",
                               "version":  "11.11.1",
+                              "exit_code":  0,
                               "command":  "npm.cmd --version"
                           },
                   "ffmpeg":  {
                                  "status":  "available",
                                  "path":  "C:\\Users\\\u003cUSER\u003e\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin\\ffmpeg.exe",
                                  "version":  "ffmpeg version 9.0.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+                                 "exit_code":  0,
                                  "command":  "ffmpeg -version"
                              },
                   "ffprobe":  {
                                   "status":  "available",
                                   "path":  "C:\\Users\\\u003cUSER\u003e\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin\\ffprobe.exe",
                                   "version":  "ffprobe version 9.0.2-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+                                  "exit_code":  0,
                                   "command":  "ffprobe -version"
                               },
                   "yt_dlp":  {
                                  "status":  "not_installed",
                                  "path":  "unknown",
                                  "version":  "unknown",
+                                 "exit_code":  "unknown",
                                  "command":  "yt-dlp --version"
                              },
                   "tesseract":  {
                                     "status":  "not_installed",
                                     "path":  "unknown",
                                     "version":  "unknown",
-                                    "command":  "tesseract --version"
+                                    "exit_code":  "unknown",
+                                    "command":  "tesseract --version",
+                                    "languages":  "unknown"
                                 },
                   "nvcc":  {
                                "status":  "not_installed",
                                "path":  "unknown",
                                "version":  "unknown",
+                               "exit_code":  "unknown",
                                "command":  "nvcc --version"
                            }
               },
     "obsidian":  {
                      "installed":  true,
                      "version":  "1.15.1",
-                     "vault_gui_mounted":  "pending_user_confirmation"
+                     "vault_gui_mounted":  "unknown"
                  },
     "workspace":  {
+                      "config_status":  "error",
                       "project_root":  "E:\\Video-to-Obsidian",
                       "project_root_writable":  true,
-                      "vault_path":  "E:/Obsidian-Knowledge-Vault",
-                      "vault_exists":  true,
-                      "vault_writable":  true
+                      "vault_path":  "unknown",
+                      "vault_exists":  false,
+                      "vault_writable":  false,
+                      "model_cache_dir":  "unknown"
                   },
     "network":  {
                     "pypi":  {
@@ -183,15 +214,19 @@
                                   }
                 },
     "issues":  [
-                   "Dedicated GPU VRAM is 4096 MiB (RTX 3050 Ti Laptop); full-precision Whisper large-v3 would exceed VRAM budget.",
-                   "System-wide CUDA Toolkit (nvcc / cublas64_12.dll / cudnn) is not installed globally, although NVIDIA driver 561.09 supports CUDA 12.6.",
-                   "Optional S1 tools yt-dlp and Tesseract OCR are not currently installed (non-blocking for S0).",
-                   "Suggested D: drive has only ~53.9 GB free; workspace and Vault were deployed to E: drive (~401.8 GB free) after user approval."
+                   "Configuration validation status is \u0027error\u0027 (\u003cfrozen runpy\u003e:128: RuntimeWarning: \u0027src.config\u0027 found in sys.modules after import of package \u0027src\u0027, but prior to execution of \u0027src.config\u0027; this may result in unpredictable behaviour).",
+                   "Detected NVIDIA GPU (NVIDIA GeForce RTX 3050 Ti Laptop GPU) has 4096 MiB VRAM; large unquantized ASR models risk out-of-memory errors.",
+                   "CUDA inference runtime libraries are incomplete on current search paths (cuBLAS found=False, cuDNN found=False; nvcc status=not_installed).",
+                   "Measured free system memory is 1.93 GB (\u003c 4.0 GB threshold).",
+                   "Optional S1 dependency yt-dlp is currently not_installed.",
+                   "Optional S1 dependency Tesseract OCR is currently not_installed."
                ],
     "recommendations":  [
-                            "Use faster-whisper with large-v3-turbo or medium in int8_float16 on CUDA (or CPU int8 with 8 threads as automatic fallback).",
-                            "In S1, install nvidia-cublas-cu12 and nvidia-cudnn-cu12 inside .venv rather than modifying system-wide CUDA installations, keeping CPU int8 fallback mandatory.",
-                            "Store all model weights under E:/Video-to-Obsidian/data/models instead of C:/Users/\u003cUSER\u003e/.cache.",
-                            "Install yt-dlp inside .venv and optionally Tesseract OCR (with chi_sim+eng) at the start of S1."
+                            "Fix config/settings.toml or config/settings.example.toml and verify via \u0027python -m src.config --json\u0027.",
+                            "Benchmark quantized small and medium models (CUDA int8_float16) first in S1, keeping CPU int8 (small) as fallback.",
+                            "In S1, install wheel-scoped CUDA runtime packages (nvidia-cublas-cu12, nvidia-cudnn-cu12) inside .venv or fall back automatically to CPU int8.",
+                            "Enforce single-task serial execution and explicit model memory release after transcription in S1.",
+                            "Install yt-dlp inside project .venv during S1 for online video URL support.",
+                            "Optionally install Tesseract OCR (with chi_sim+eng language data) in S1, or rely on graceful OCR degradation."
                         ]
 }

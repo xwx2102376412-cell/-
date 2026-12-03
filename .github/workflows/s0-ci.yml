@@ -1,0 +1,89 @@
+name: S0 Windows Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-s0-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure FFmpeg and FFprobe are available
+        shell: powershell
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version | Select-Object -First 1
+          ffprobe -version | Select-Object -First 1
+
+      - name: Bootstrap isolated workspace and temporary Obsidian Vault
+        shell: powershell
+        run: |
+          $TempVault = Join-Path $env:RUNNER_TEMP "ci-isolated-obsidian-vault"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -VaultPath $TempVault
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $VaultSlash = $TempVault -replace '\\', '/'
+          $Lines = @(
+            '[paths]',
+            'project_root = "."',
+            ('vault_path = "{0}"' -f $VaultSlash),
+            'inbox_dir = "inbox"',
+            'workspace_dir = "workspace"',
+            'review_dir = "review"',
+            'archive_dir = "archive"',
+            'failed_dir = "failed"',
+            'data_dir = "data"',
+            'logs_dir = "logs"',
+            'model_cache_dir = "data/models"',
+            '',
+            '[general]',
+            'default_language = "zh"',
+            '',
+            '[workflow]',
+            'review_mode = "auto_audit_gate"',
+            'watch_enabled = false',
+            'source_video_retention = "keep_original"',
+            '',
+            '[security]',
+            'allow_cloud_media_upload = false',
+            'allow_browser_cookies = false',
+            'allow_overwrite_existing_notes = false'
+          )
+          [System.IO.File]::WriteAllText((Join-Path $PWD "config\settings.toml"), ($Lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Generate dynamic environment report (offline CI mode)
+        shell: powershell
+        run: |
+          $CiJson = Join-Path $env:RUNNER_TEMP "ci_env_report.json"
+          $CiMd = Join-Path $env:RUNNER_TEMP "ci_env_report.md"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check_environment.ps1 -JsonOut $CiJson -MarkdownOut $CiMd -SkipNetwork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath $CiJson) -or -not (Test-Path -LiteralPath $CiMd)) {
+            throw "Dynamic environment report generation failed in CI."
+          }
+
+      - name: Run full pytest suite with synthetic media & temporary Vault
+        shell: powershell
+        run: |
+          .\.venv\Scripts\python.exe -m pytest -v --junitxml=logs/s0-test-results.xml
+
+      - name: Run repository upload security & privacy gate
+        shell: powershell
+        run: |
+          .\.venv\Scripts\python.exe .\scripts\check_repo_security.py

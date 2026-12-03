@@ -71,8 +71,8 @@ screenshots/
 *.bmp
 
 # 6. Formal Obsidian Knowledge Vault
+/Obsidian-Knowledge-Vault/
 Obsidian-Knowledge-Vault/
-*Vault*/
 .obsidian/
 
 # 7. Whisper & ML model weights / caches
@@ -95,7 +95,7 @@ models/
 *.sqlite3-wal
 *.sqlite3-shm
 
-# 9. Runtime logs & unredacted diagnostics
+# 9. Runtime logs & JUnit raw logs & unredacted diagnostics
 logs/*
 !logs/.gitkeep
 *.log

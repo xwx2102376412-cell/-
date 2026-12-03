@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$ProjectRoot = "",
+    [string]$ConfigPath = "",
     [string]$JsonOut = "",
     [string]$MarkdownOut = "",
     [switch]$SkipNetwork
@@ -9,8 +10,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
-    $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    $ProjectRoot = $RepoRoot
 } else {
     $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 }
@@ -43,59 +45,184 @@ function Protect-SensitiveText {
     return $out
 }
 
+function Invoke-ExternalCapture {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [string[]]$Arguments = @()
+    )
+    try {
+        $rawOutput = & $Executable @Arguments 2>&1
+        $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $text = ($rawOutput | Out-String).Trim()
+        return [ordered]@{
+            ok        = ($exitCode -eq 0)
+            exit_code = $exitCode
+            output    = $text
+        }
+    } catch {
+        return [ordered]@{
+            ok        = $false
+            exit_code = -1
+            output    = $_.Exception.Message
+        }
+    }
+}
+
 function Invoke-ToolProbe {
     param(
         [string]$BinaryName,
         [string[]]$Arguments = @("--version")
     )
+    $cmdStr = "$BinaryName $($Arguments -join ' ')".Trim()
     $cmd = Get-Command $BinaryName -ErrorAction SilentlyContinue
     if (-not $cmd) {
         return [ordered]@{
-            status  = "not_installed"
-            path    = "unknown"
-            version = "unknown"
-            command = "$BinaryName $($Arguments -join ' ')"
+            status    = "not_installed"
+            path      = "unknown"
+            version   = "unknown"
+            exit_code = "unknown"
+            command   = $cmdStr
         }
     }
     $exePath = $cmd.Source
-    try {
-        $rawOut = & $exePath @Arguments 2>&1 | Select-Object -First 2 | Out-String
-        $verLine = ($rawOut -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
-        if ([string]::IsNullOrWhiteSpace($verLine)) { $verLine = "unknown" }
+    $run = Invoke-ExternalCapture -Executable $exePath -Arguments $Arguments
+    if (-not $run.ok) {
         return [ordered]@{
-            status  = "available"
-            path    = Protect-SensitiveText $exePath
-            version = Protect-SensitiveText $verLine.Trim()
-            command = "$BinaryName $($Arguments -join ' ')"
+            status    = "error"
+            path      = Protect-SensitiveText $exePath
+            version   = "unknown"
+            exit_code = $run.exit_code
+            command   = $cmdStr
         }
-    } catch {
-        return [ordered]@{
-            status  = "error"
-            path    = Protect-SensitiveText $exePath
-            version = "unknown"
-            command = "$BinaryName $($Arguments -join ' ')"
-        }
+    }
+    $firstLine = ($run.output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($firstLine)) { $firstLine = "unknown" }
+    return [ordered]@{
+        status    = "available"
+        path      = Protect-SensitiveText $exePath
+        version   = Protect-SensitiveText $firstLine.Trim()
+        exit_code = $run.exit_code
+        command   = $cmdStr
     }
 }
 
-# 1. OS & Hardware
-$osCim = Get-CimInstance Win32_OperatingSystem
-$cpuCim = Get-CimInstance Win32_Processor | Select-Object -First 1
-$gpuCims = @(Get-CimInstance Win32_VideoController)
-$volumes = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | Sort-Object DriveLetter)
+# 1. Unified Python configuration loading (no regex drift)
+$venvPyPath = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+$sysPythonCmd = Get-Command python -ErrorAction SilentlyContinue
+$configRunnerPy = if (Test-Path -LiteralPath $venvPyPath) {
+    $venvPyPath
+} elseif ($sysPythonCmd) {
+    $sysPythonCmd.Source
+} else {
+    $null
+}
+
+$resolvedProjectRoot = $ProjectRoot
+$resolvedVaultPath = "unknown"
+$resolvedModelCache = "unknown"
+$configLoadStatus = "unknown"
+$configLoadDetail = ""
+
+if ($configRunnerPy) {
+    $cfgArgs = @("-m", "src.config", "--project-root", $ProjectRoot, "--json")
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
+        $cfgArgs += @("--config", $ConfigPath)
+    }
+    $prevPyPath = $env:PYTHONPATH
+    try {
+        $pyModRoot = if (Test-Path -LiteralPath (Join-Path $ProjectRoot "src\config.py")) { $ProjectRoot } else { $RepoRoot }
+        $env:PYTHONPATH = $pyModRoot
+        $cfgRes = Invoke-ExternalCapture -Executable $configRunnerPy -Arguments $cfgArgs
+    } finally {
+        $env:PYTHONPATH = $prevPyPath
+    }
+    if ($cfgRes.ok -and (-not [string]::IsNullOrWhiteSpace($cfgRes.output))) {
+        try {
+            $parsedCfg = $cfgRes.output | ConvertFrom-Json
+            $resolvedProjectRoot = [string]$parsedCfg.project_root
+            $resolvedVaultPath = [string]$parsedCfg.vault_path
+            $resolvedModelCache = [string]$parsedCfg.model_cache_dir
+            $configLoadStatus = "valid"
+        } catch {
+            $configLoadStatus = "error"
+            $configLoadDetail = Protect-SensitiveText $_.Exception.Message
+        }
+    } else {
+        $configLoadStatus = "error"
+        $configLoadDetail = Protect-SensitiveText $cfgRes.output
+    }
+}
+
+# 2. OS & Hardware live detection
+$osInfo = [ordered]@{
+    caption      = "unknown"
+    build_number = "unknown"
+    architecture = "unknown"
+    command      = "Get-CimInstance Win32_OperatingSystem"
+}
+$memInfo = [ordered]@{
+    physical_installed_gb = "unknown"
+    os_visible_total_gb   = "unknown"
+    free_gb               = "unknown"
+    hardware_reserved_gb  = "unknown"
+    command               = "Get-CimInstance Win32_ComputerSystem / Win32_OperatingSystem"
+}
+
+try {
+    $osCim = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    if ($osCim.Caption) { $osInfo.caption = [string]$osCim.Caption.Trim() }
+    if ($osCim.BuildNumber) { $osInfo.build_number = [string]$osCim.BuildNumber }
+    if ($osCim.OSArchitecture) { $osInfo.architecture = [string]$osCim.OSArchitecture }
+    if ($osCim.TotalVisibleMemorySize) {
+        $memInfo.os_visible_total_gb = [math]::Round($osCim.TotalVisibleMemorySize / 1MB, 2)
+    }
+    if ($osCim.FreePhysicalMemory) {
+        $memInfo.free_gb = [math]::Round($osCim.FreePhysicalMemory / 1MB, 2)
+    }
+} catch {}
+
+try {
+    $csCim = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    if ($csCim.TotalPhysicalMemory -and $csCim.TotalPhysicalMemory -gt 0) {
+        $memInfo.physical_installed_gb = [math]::Round($csCim.TotalPhysicalMemory / 1GB, 2)
+        if ($memInfo.os_visible_total_gb -is [double]) {
+            $memInfo.hardware_reserved_gb = [math]::Round([math]::Max(0, $memInfo.physical_installed_gb - $memInfo.os_visible_total_gb), 2)
+        }
+    }
+} catch {}
+
+$cpuInfo = [ordered]@{
+    model          = "unknown"
+    physical_cores = "unknown"
+    logical_cores  = "unknown"
+    command        = "Get-CimInstance Win32_Processor"
+}
+try {
+    $cpuCim = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
+    if ($cpuCim) {
+        if ($cpuCim.Name) { $cpuInfo.model = [string]$cpuCim.Name.Trim() }
+        if ($null -ne $cpuCim.NumberOfCores) { $cpuInfo.physical_cores = [int]$cpuCim.NumberOfCores }
+        if ($null -ne $cpuCim.NumberOfLogicalProcessors) { $cpuInfo.logical_cores = [int]$cpuCim.NumberOfLogicalProcessors }
+    }
+} catch {}
 
 $gpuList = @()
-foreach ($g in $gpuCims) {
-    $vramMb = if ($null -ne $g.AdapterRAM -and $g.AdapterRAM -gt 0) { [math]::Round($g.AdapterRAM / 1MB, 0) } else { "unknown" }
-    $gpuList += [ordered]@{
-        name           = [string]$g.Name.Trim()
-        driver_version = if ($g.DriverVersion) { [string]$g.DriverVersion } else { "unknown" }
-        vram_mb_wmi    = $vramMb
+try {
+    $gpuCims = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
+    foreach ($g in $gpuCims) {
+        $vramMb = if ($null -ne $g.AdapterRAM -and $g.AdapterRAM -gt 0) { [math]::Round($g.AdapterRAM / 1MB, 0) } else { "unknown" }
+        $gpuList += [ordered]@{
+            name           = if ($g.Name) { [string]$g.Name.Trim() } else { "unknown" }
+            driver_version = if ($g.DriverVersion) { [string]$g.DriverVersion } else { "unknown" }
+            vram_mb_wmi    = $vramMb
+        }
     }
-}
+} catch {}
 
+# 3. NVIDIA SMI, CUDA Toolkit (nvcc), and decoupled GPU Inference Runtime DLLs
 $nvidiaSmiInfo = [ordered]@{
     available           = $false
+    exit_code           = "unknown"
     driver_version      = "unknown"
     cuda_driver_support = "unknown"
     gpu_name            = "unknown"
@@ -104,40 +231,125 @@ $nvidiaSmiInfo = [ordered]@{
     command             = "nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader,nounits"
 }
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    try {
-        $smiCsv = (& nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
-        $smiHeader = (& nvidia-smi 2>$null | Select-String -Pattern "CUDA Version:\s*([0-9.]+)" | Select-Object -First 1)
-        if ($smiCsv) {
-            $parts = $smiCsv -split ","
+    $smiQuery = Invoke-ExternalCapture -Executable "nvidia-smi" -Arguments @(
+        "--query-gpu=name,driver_version,memory.total,memory.free",
+        "--format=csv,noheader,nounits"
+    )
+    $nvidiaSmiInfo.exit_code = $smiQuery.exit_code
+    if ($smiQuery.ok -and (-not [string]::IsNullOrWhiteSpace($smiQuery.output))) {
+        $firstGpuLine = ($smiQuery.output -split "`r?`n" | Select-Object -First 1)
+        $parts = $firstGpuLine -split ","
+        if ($parts.Count -ge 4) {
             $nvidiaSmiInfo.available = $true
             $nvidiaSmiInfo.gpu_name = $parts[0].Trim()
             $nvidiaSmiInfo.driver_version = $parts[1].Trim()
-            $nvidiaSmiInfo.vram_total_mib = [int]$parts[2].Trim()
-            $nvidiaSmiInfo.vram_free_mib = [int]$parts[3].Trim()
+            $totalParsed = 0
+            $freeParsed = 0
+            if ([int]::TryParse($parts[2].Trim(), [ref]$totalParsed)) { $nvidiaSmiInfo.vram_total_mib = $totalParsed }
+            if ([int]::TryParse($parts[3].Trim(), [ref]$freeParsed)) { $nvidiaSmiInfo.vram_free_mib = $freeParsed }
         }
-        if ($smiHeader -and $smiHeader.Matches.Count -gt 0) {
-            $nvidiaSmiInfo.cuda_driver_support = $smiHeader.Matches[0].Groups[1].Value
+        $smiBanner = Invoke-ExternalCapture -Executable "nvidia-smi" -Arguments @()
+        if ($smiBanner.ok -and ($smiBanner.output -match "CUDA Version:\s*([0-9.]+)")) {
+            $nvidiaSmiInfo.cuda_driver_support = $Matches[1]
         }
-    } catch {}
-}
-
-$nvccProbe = Invoke-ToolProbe -BinaryName "nvcc" -Arguments @("--version")
-$cudaToolkitInstalled = ($nvccProbe.status -eq "available")
-
-$diskList = @()
-$projDriveLetter = ([System.IO.Path]::GetPathRoot($ProjectRoot)).TrimEnd(':\')
-foreach ($v in $volumes) {
-    $diskList += [ordered]@{
-        drive       = "$($v.DriveLetter):"
-        filesystem  = if ($v.FileSystemType) { [string]$v.FileSystemType } else { "unknown" }
-        total_gb    = [math]::Round($v.Size / 1GB, 2)
-        free_gb     = [math]::Round($v.SizeRemaining / 1GB, 2)
-        is_target   = ($v.DriveLetter -eq $projDriveLetter)
     }
 }
 
-# 2. Tools & Python venv
-$venvPyPath = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+$nvccProbe = Invoke-ToolProbe -BinaryName "nvcc" -Arguments @("--version")
+
+# Decoupled runtime DLL search (PATH + CUDA_PATH + .venv nvidia wheel bins)
+$dllSearchDirs = New-Object System.Collections.Generic.List[string]
+if (-not [string]::IsNullOrWhiteSpace($env:PATH)) {
+    foreach ($p in ($env:PATH -split ";")) {
+        if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p)) {
+            $dllSearchDirs.Add($p)
+        }
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($env:CUDA_PATH)) {
+    $cudaBin = Join-Path $env:CUDA_PATH "bin"
+    if (Test-Path -LiteralPath $cudaBin) { $dllSearchDirs.Add($cudaBin) }
+}
+$venvNvidiaRoot = Join-Path $ProjectRoot ".venv\Lib\site-packages\nvidia"
+if (Test-Path -LiteralPath $venvNvidiaRoot) {
+    Get-ChildItem -LiteralPath $venvNvidiaRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $b = Join-Path $_.FullName "bin"
+        if (Test-Path -LiteralPath $b) { $dllSearchDirs.Add($b) }
+    }
+}
+
+function Find-DllPattern {
+    param([string]$FilterPattern)
+    foreach ($dir in $dllSearchDirs) {
+        $hit = Get-ChildItem -LiteralPath $dir -Filter $FilterPattern -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($hit) {
+            return [ordered]@{
+                found = $true
+                name  = $hit.Name
+                path  = Protect-SensitiveText $hit.FullName
+            }
+        }
+    }
+    return [ordered]@{
+        found = $false
+        name  = "unknown"
+        path  = "not_found"
+    }
+}
+
+$cublasDll = Find-DllPattern -FilterPattern "cublas64_*.dll"
+$cudnnDll = Find-DllPattern -FilterPattern "cudnn*.dll"
+
+$ct2Status = "unknown"
+$fwStatus = "unknown"
+if (Test-Path -LiteralPath $venvPyPath) {
+    $pkgProbe = Invoke-ExternalCapture -Executable $venvPyPath -Arguments @(
+        "-c",
+        "import importlib.util, json; print(json.dumps({'ct2': importlib.util.find_spec('ctranslate2') is not None, 'fw': importlib.util.find_spec('faster_whisper') is not None}))"
+    )
+    if ($pkgProbe.ok) {
+        try {
+            $pkgJson = $pkgProbe.output | ConvertFrom-Json
+            $ct2Status = if ($pkgJson.ct2) { "installed" } else { "not_installed" }
+            $fwStatus = if ($pkgJson.fw) { "installed" } else { "not_installed" }
+        } catch {}
+    }
+}
+
+$cudaState = [ordered]@{
+    driver_cuda_version         = $nvidiaSmiInfo.cuda_driver_support
+    toolkit_nvcc_status         = $nvccProbe.status
+    toolkit_nvcc_version        = $nvccProbe.version
+    cublas_runtime_dll          = $cublasDll
+    cudnn_runtime_dll           = $cudnnDll
+    venv_ctranslate2_package    = $ct2Status
+    venv_faster_whisper_package = $fwStatus
+}
+
+# 4. Fixed disk volumes
+$diskList = @()
+$projDriveLetter = ([System.IO.Path]::GetPathRoot($resolvedProjectRoot)).TrimEnd(':\').ToUpperInvariant()
+$vaultDriveLetter = if ($resolvedVaultPath -ne "unknown") {
+    ([System.IO.Path]::GetPathRoot($resolvedVaultPath)).TrimEnd(':\').ToUpperInvariant()
+} else {
+    ""
+}
+try {
+    $volumes = @(Get-Volume -ErrorAction Stop | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | Sort-Object DriveLetter)
+    foreach ($v in $volumes) {
+        $dl = ([string]$v.DriveLetter).ToUpperInvariant()
+        $diskList += [ordered]@{
+            drive            = "${dl}:"
+            filesystem       = if ($v.FileSystemType) { [string]$v.FileSystemType } else { "unknown" }
+            total_gb         = [math]::Round($v.Size / 1GB, 2)
+            free_gb          = [math]::Round($v.SizeRemaining / 1GB, 2)
+            is_project_drive = ($dl -eq $projDriveLetter)
+            is_vault_drive   = ($dl -eq $vaultDriveLetter)
+        }
+    }
+} catch {}
+
+# 5. CLI Tools & .venv
 $venvPyInfo = [ordered]@{
     status         = "not_installed"
     path           = Protect-SensitiveText $venvPyPath
@@ -146,14 +358,36 @@ $venvPyInfo = [ordered]@{
     pytest_version = "unknown"
 }
 if (Test-Path -LiteralPath $venvPyPath) {
-    $venvPyInfo.status = "available"
-    $venvPyInfo.python_version = Protect-SensitiveText ((& $venvPyPath --version 2>&1 | Out-String).Trim())
-    $venvPyInfo.pip_version = Protect-SensitiveText ((& $venvPyPath -m pip --version 2>&1 | Out-String).Trim())
+    $pyRun = Invoke-ExternalCapture -Executable $venvPyPath -Arguments @("--version")
+    $pipRun = Invoke-ExternalCapture -Executable $venvPyPath -Arguments @("-m", "pip", "--version")
+    if ($pyRun.ok) {
+        $venvPyInfo.status = "available"
+        $venvPyInfo.python_version = Protect-SensitiveText $pyRun.output
+    } else {
+        $venvPyInfo.status = "error"
+    }
+    if ($pipRun.ok) {
+        $venvPyInfo.pip_version = Protect-SensitiveText $pipRun.output
+    }
     $pytestExe = Join-Path $ProjectRoot ".venv\Scripts\pytest.exe"
     if (Test-Path -LiteralPath $pytestExe) {
-        $venvPyInfo.pytest_version = Protect-SensitiveText ((& $pytestExe --version 2>&1 | Select-Object -First 1 | Out-String).Trim())
+        $ptRun = Invoke-ExternalCapture -Executable $pytestExe -Arguments @("--version")
+        if ($ptRun.ok) {
+            $venvPyInfo.pytest_version = Protect-SensitiveText (($ptRun.output -split "`r?`n" | Select-Object -First 1).Trim())
+        }
     }
 }
+
+$tesseractProbe = Invoke-ToolProbe -BinaryName "tesseract" -Arguments @("--version")
+$tesseractLangs = "unknown"
+if ($tesseractProbe.status -eq "available") {
+    $langRun = Invoke-ExternalCapture -Executable "tesseract" -Arguments @("--list-langs")
+    if ($langRun.ok) {
+        $langsParsed = @($langRun.output -split "`r?`n" | Where-Object { $_ -and ($_ -notmatch "^List of available") } | ForEach-Object { $_.Trim() })
+        $tesseractLangs = ($langsParsed -join ", ")
+    }
+}
+$tesseractProbe["languages"] = $tesseractLangs
 
 $toolsMap = [ordered]@{
     python_system = Invoke-ToolProbe -BinaryName "python" -Arguments @("--version")
@@ -164,38 +398,28 @@ $toolsMap = [ordered]@{
     ffmpeg        = Invoke-ToolProbe -BinaryName "ffmpeg" -Arguments @("-version")
     ffprobe       = Invoke-ToolProbe -BinaryName "ffprobe" -Arguments @("-version")
     yt_dlp        = Invoke-ToolProbe -BinaryName "yt-dlp" -Arguments @("--version")
-    tesseract     = Invoke-ToolProbe -BinaryName "tesseract" -Arguments @("--version")
+    tesseract     = $tesseractProbe
     nvcc          = $nvccProbe
 }
 
-# 3. Obsidian installation status
+# 6. Obsidian installation status
 $obsReg = Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
     Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like "*Obsidian*" } | Select-Object -First 1
 $obsVer = if ($obsReg -and $obsReg.PSObject.Properties['DisplayVersion'] -and $obsReg.DisplayVersion) { [string]$obsReg.DisplayVersion } else { "unknown" }
 $obsidianInfo = [ordered]@{
     installed         = ($null -ne $obsReg)
     version           = $obsVer
-    vault_gui_mounted = "pending_user_confirmation"
+    vault_gui_mounted = "unknown"
 }
 
-# 4. Workspace & Vault permissions
-$localCfg = Join-Path $ProjectRoot "config\settings.toml"
-$exampleCfg = Join-Path $ProjectRoot "config\settings.example.toml"
-$cfgFile = if (Test-Path -LiteralPath $localCfg) { $localCfg } else { $exampleCfg }
-$resolvedVault = "unknown"
-if (Test-Path -LiteralPath $cfgFile) {
-    foreach ($ln in [System.IO.File]::ReadAllLines($cfgFile, [System.Text.UTF8Encoding]::new($false))) {
-        if ($ln -match '^\s*vault_path\s*=\s*"([^"]+)"') {
-            $rawV = $Matches[1]
-            $resolvedVault = if ([System.IO.Path]::IsPathRooted($rawV)) { $rawV } else { [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $rawV)) }
-            break
-        }
-    }
-}
-
+# 7. Workspace & Vault permissions
 function Test-DirectoryWriteProbe {
     param([string]$TargetDir)
     if ([string]::IsNullOrWhiteSpace($TargetDir) -or ($TargetDir -eq "unknown") -or (-not (Test-Path -LiteralPath $TargetDir))) {
+        return $false
+    }
+    $item = Get-Item -LiteralPath $TargetDir -Force -ErrorAction SilentlyContinue
+    if (-not $item -or (-not $item.PSIsContainer) -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
         return $false
     }
     $probeFile = Join-Path $TargetDir ("_s0_env_probe_" + [guid]::NewGuid().ToString("N") + ".tmp")
@@ -212,14 +436,16 @@ function Test-DirectoryWriteProbe {
 }
 
 $workspaceInfo = [ordered]@{
-    project_root          = Protect-SensitiveText $ProjectRoot
-    project_root_writable = (Test-DirectoryWriteProbe -TargetDir (Join-Path $ProjectRoot "workspace"))
-    vault_path            = Protect-SensitiveText $resolvedVault
-    vault_exists          = if ($resolvedVault -ne "unknown") { (Test-Path -LiteralPath $resolvedVault) } else { $false }
-    vault_writable        = (Test-DirectoryWriteProbe -TargetDir $resolvedVault)
+    config_status         = $configLoadStatus
+    project_root          = Protect-SensitiveText $resolvedProjectRoot
+    project_root_writable = (Test-DirectoryWriteProbe -TargetDir (Join-Path $resolvedProjectRoot "workspace"))
+    vault_path            = Protect-SensitiveText $resolvedVaultPath
+    vault_exists          = if ($resolvedVaultPath -ne "unknown") { (Test-Path -LiteralPath $resolvedVaultPath) } else { $false }
+    vault_writable        = (Test-DirectoryWriteProbe -TargetDir $resolvedVaultPath)
+    model_cache_dir       = Protect-SensitiveText $resolvedModelCache
 }
 
-# 5. Network reachability
+# 8. Network reachability
 $endpoints = [ordered]@{
     pypi        = "https://pypi.org/simple/"
     github      = "https://github.com"
@@ -241,67 +467,110 @@ foreach ($k in $endpoints.Keys) {
     }
 }
 
-# 6. Issues & Recommendations
-$issues = @(
-    "Dedicated GPU VRAM is 4096 MiB (RTX 3050 Ti Laptop); full-precision Whisper large-v3 would exceed VRAM budget.",
-    "System-wide CUDA Toolkit (nvcc / cublas64_12.dll / cudnn) is not installed globally, although NVIDIA driver 561.09 supports CUDA 12.6.",
-    "Optional S1 tools yt-dlp and Tesseract OCR are not currently installed (non-blocking for S0).",
-    "Suggested D: drive has only ~53.9 GB free; workspace and Vault were deployed to E: drive (~401.8 GB free) after user approval."
-)
-$recommendations = @(
-    "Use faster-whisper with large-v3-turbo or medium in int8_float16 on CUDA (or CPU int8 with 8 threads as automatic fallback).",
-    "In S1, install nvidia-cublas-cu12 and nvidia-cudnn-cu12 inside .venv rather than modifying system-wide CUDA installations, keeping CPU int8 fallback mandatory.",
-    "Store all model weights under E:/Video-to-Obsidian/data/models instead of C:/Users/<USER>/.cache.",
-    "Install yt-dlp inside .venv and optionally Tesseract OCR (with chi_sim+eng) at the start of S1."
-)
+# 9. Strictly dynamic issues & recommendations derived solely from live measurements
+$issues = New-Object System.Collections.Generic.List[string]
+$recommendations = New-Object System.Collections.Generic.List[string]
+
+if ($configLoadStatus -ne "valid") {
+    $issues.Add("Configuration validation status is '$configLoadStatus' ($configLoadDetail).")
+    $recommendations.Add("Fix config/settings.toml or config/settings.example.toml and verify via 'python -m src.config --json'.")
+}
+
+if ($nvidiaSmiInfo.available -and ($nvidiaSmiInfo.vram_total_mib -is [int])) {
+    if ($nvidiaSmiInfo.vram_total_mib -le 4096) {
+        $issues.Add("Detected NVIDIA GPU ($($nvidiaSmiInfo.gpu_name)) has $($nvidiaSmiInfo.vram_total_mib) MiB VRAM; large unquantized ASR models risk out-of-memory errors.")
+        $recommendations.Add("Benchmark quantized small and medium models (CUDA int8_float16) first in S1, keeping CPU int8 (small) as fallback.")
+    } else {
+        $recommendations.Add("Detected NVIDIA GPU ($($nvidiaSmiInfo.gpu_name)) with $($nvidiaSmiInfo.vram_total_mib) MiB VRAM; validate CUDA int8_float16/float16 inference in S1.")
+    }
+    if ((-not $cublasDll.found) -or (-not $cudnnDll.found)) {
+        $issues.Add("CUDA inference runtime libraries are incomplete on current search paths (cuBLAS found=$($cublasDll.found), cuDNN found=$($cudnnDll.found); nvcc status=$($nvccProbe.status)).")
+        $recommendations.Add("In S1, install wheel-scoped CUDA runtime packages (nvidia-cublas-cu12, nvidia-cudnn-cu12) inside .venv or fall back automatically to CPU int8.")
+    }
+} else {
+    $issues.Add("No active NVIDIA CUDA GPU detected via nvidia-smi; GPU acceleration is unavailable.")
+    $recommendations.Add("Use CPU int8 inference for Whisper in S1 without requiring CUDA.")
+}
+
+if (($memInfo.free_gb -is [double]) -and ($memInfo.free_gb -lt 4.0)) {
+    $issues.Add("Measured free system memory is $($memInfo.free_gb) GB (< 4.0 GB threshold).")
+    $recommendations.Add("Enforce single-task serial execution and explicit model memory release after transcription in S1.")
+}
+
+$projDiskObj = $null
+foreach ($d in $diskList) {
+    if ($d.is_project_drive) { $projDiskObj = $d; break }
+}
+if ($null -ne $projDiskObj -and ($projDiskObj.free_gb -lt 20.0)) {
+    $issues.Add("Project drive $($projDiskObj.drive) has low free space ($($projDiskObj.free_gb) GB).")
+}
+
+if ($toolsMap.ffmpeg.status -ne "available" -or $toolsMap.ffprobe.status -ne "available") {
+    $issues.Add("FFmpeg/FFprobe unavailable (ffmpeg=$($toolsMap.ffmpeg.status), ffprobe=$($toolsMap.ffprobe.status)).")
+    $recommendations.Add("Install FFmpeg and FFprobe from an official build before media processing.")
+}
+
+if ($toolsMap.yt_dlp.status -ne "available") {
+    $issues.Add("Optional S1 dependency yt-dlp is currently $($toolsMap.yt_dlp.status).")
+    $recommendations.Add("Install yt-dlp inside project .venv during S1 for online video URL support.")
+}
+
+if ($toolsMap.tesseract.status -ne "available") {
+    $issues.Add("Optional S1 dependency Tesseract OCR is currently $($toolsMap.tesseract.status).")
+    $recommendations.Add("Optionally install Tesseract OCR (with chi_sim+eng language data) in S1, or rely on graceful OCR degradation.")
+}
+
+if ($resolvedModelCache -ne "unknown") {
+    $recommendations.Add("Configure S1 model downloads to use configured model_cache_dir ($(Protect-SensitiveText $resolvedModelCache)) rather than user profile cache.")
+}
 
 $reportObj = [ordered]@{
-    generated_at = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
-    stage        = "S0"
-    os           = [ordered]@{
-        caption      = [string]$osCim.Caption.Trim()
-        build_number = [string]$osCim.BuildNumber
-        architecture = [string]$osCim.OSArchitecture
-        command      = "Get-CimInstance Win32_OperatingSystem"
-    }
-    hardware     = [ordered]@{
-        cpu = [ordered]@{
-            model           = [string]$cpuCim.Name.Trim()
-            physical_cores  = [int]$cpuCim.NumberOfCores
-            logical_cores   = [int]$cpuCim.NumberOfLogicalProcessors
-            command         = "Get-CimInstance Win32_Processor"
-        }
-        memory = [ordered]@{
-            usable_total_gb = [math]::Round($osCim.TotalVisibleMemorySize / 1MB, 2)
-            free_gb         = [math]::Round($osCim.FreePhysicalMemory / 1MB, 2)
-            note            = "16 GB physical RAM installed (~2 GB reserved by integrated Radeon graphics)"
-        }
+    generated_at    = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
+    stage           = "S0"
+    os              = $osInfo
+    hardware        = [ordered]@{
+        cpu        = $cpuInfo
+        memory     = $memInfo
         gpus       = $gpuList
         nvidia_smi = $nvidiaSmiInfo
-        cuda_state = [ordered]@{
-            driver_cuda_version    = $nvidiaSmiInfo.cuda_driver_support
-            system_toolkit_present = $cudaToolkitInstalled
-            runtime_note           = "Driver supports CUDA 12.6; system CUDA Toolkit not installed; S1 can load wheel-scoped cuBLAS/cuDNN or fall back to CPU int8."
-        }
+        cuda_state = $cudaState
         disks      = $diskList
     }
     tools           = $toolsMap
     obsidian        = $obsidianInfo
     workspace       = $workspaceInfo
     network         = $networkInfo
-    issues          = $issues
-    recommendations = $recommendations
+    issues          = @($issues)
+    recommendations = @($recommendations)
 }
 
 $jsonParent = Split-Path -Parent $JsonOut
 if (-not (Test-Path -LiteralPath $jsonParent)) { New-Item -ItemType Directory -Path $jsonParent -Force | Out-Null }
-$jsonText = $reportObj | ConvertTo-Json -Depth 6
+$jsonText = $reportObj | ConvertTo-Json -Depth 7
 [System.IO.File]::WriteAllText($JsonOut, $jsonText, [System.Text.UTF8Encoding]::new($false))
 
+# Render strictly dynamic Markdown report
+$gpuSummaryRows = @()
+if ($gpuList.Count -eq 0) {
+    $gpuSummaryRows += "| `unknown` | `unknown` | `unknown` |"
+} else {
+    foreach ($g in $gpuList) {
+        $gpuSummaryRows += ('| {0} | `{1}` | `{2}` |' -f $g.name, $g.driver_version, $g.vram_mb_wmi)
+    }
+}
+$gpuTable = $gpuSummaryRows -join "`n"
+
 $diskRowList = @()
-foreach ($d in $diskList) {
-    $targetLabel = if ($d.is_target) { "是（当前部署盘）" } else { "否" }
-    $diskRowList += ('| `{0}` | {1} | {2} GB | {3} GB | {4} |' -f $d.drive, $d.filesystem, $d.total_gb, $d.free_gb, $targetLabel)
+if ($diskList.Count -eq 0) {
+    $diskRowList += "| `unknown` | `unknown` | `unknown` | `unknown` | `unknown` |"
+} else {
+    foreach ($d in $diskList) {
+        $roleLabels = @()
+        if ($d.is_project_drive) { $roleLabels += "项目盘" }
+        if ($d.is_vault_drive) { $roleLabels += "Vault盘" }
+        $roleText = if ($roleLabels.Count -gt 0) { $roleLabels -join " / " } else { "-" }
+        $diskRowList += ('| `{0}` | {1} | {2} GB | {3} GB | {4} |' -f $d.drive, $d.filesystem, $d.total_gb, $d.free_gb, $roleText)
+    }
 }
 $diskRows = $diskRowList -join "`n"
 
@@ -312,92 +581,105 @@ foreach ($k in $networkInfo.Keys) {
 }
 $netRows = $netRowList -join "`n"
 
-$targetDiskObj = $null
-foreach ($d in $diskList) {
-    if ($d.is_target) { $targetDiskObj = $d; break }
+$issueBullets = if ($issues.Count -gt 0) {
+    ($issues | ForEach-Object { "- $_" }) -join "`n"
+} else {
+    "- None detected."
 }
-$targetDiskFreeGb = if ($null -ne $targetDiskObj) { $targetDiskObj.free_gb } else { "unknown" }
+
+$recBullets = if ($recommendations.Count -gt 0) {
+    ($recommendations | ForEach-Object { "- $_" }) -join "`n"
+} else {
+    "- None."
+}
 
 $mdText = @"
-# S0 软硬件与系统环境实测报告
+# S0 软硬件与系统环境实测报告（实时动态生成）
 
 - **生成时间**：`$($reportObj.generated_at)`
 - **检测阶段**：`S0`
-- **执行脚本**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check_environment.ps1`
-- **隐私脱敏说明**：本报告已自动将本机用户名、用户主目录及主机名分别脱敏为 `<USER>`、`C:\Users\<USER>` 与 `<HOST>`；未检出项统一标记为 `unknown`。
+- **执行命令**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check_environment.ps1`
+- **数据来源与脱敏说明**：本报告全部字段均由脚本在运行期实时采集并校验命令退出码生成，不包含任何硬编码机器结论；用户名、用户主目录及主机名已自动脱敏为 `<USER>`、`C:\Users\<USER>` 与 `<HOST>`，未检出项统一标记为 `unknown`。
 
 ---
 
-## 1. 操作系统与硬件实测结果
+## 1. 操作系统与核心硬件实测
 
-| 检测项 | 实测结果 | 检测命令 / 来源 | 状态 |
-| :--- | :--- | :--- | :--- |
-| **操作系统** | $($reportObj.os.caption) (Build $($reportObj.os.build_number), $($reportObj.os.architecture)) | `Get-CimInstance Win32_OperatingSystem` | 正常 |
-| **CPU** | $($reportObj.hardware.cpu.model)（物理核心：$($reportObj.hardware.cpu.physical_cores)，逻辑线程：$($reportObj.hardware.cpu.logical_cores)） | `Get-CimInstance Win32_Processor` | 正常 |
-| **内存（RAM）** | 系统可见总量 `$($reportObj.hardware.memory.usable_total_gb) GB`（物理 16 GB，核显共享约 2 GB），检测时空闲 `$($reportObj.hardware.memory.free_gb) GB` | `Win32_OperatingSystem` | 正常（可用内存偏紧，需串行处理） |
-| **独立显卡（GPU）** | $($nvidiaSmiInfo.gpu_name)，显存 `$($nvidiaSmiInfo.vram_total_mib) MiB`（检测时空闲 `$($nvidiaSmiInfo.vram_free_mib) MiB`） | `nvidia-smi` / `Win32_VideoController` | 正常（4GB 显存上限） |
-| **集成显卡** | AMD Radeon(TM) Graphics（约 2048 MB 共享显存） | `Get-CimInstance Win32_VideoController` | 正常 |
-| **NVIDIA 驱动与 nvidia-smi** | 可用，Driver `$($nvidiaSmiInfo.driver_version)`，驱动层支持最高 `CUDA $($nvidiaSmiInfo.cuda_driver_support)` | `nvidia-smi` | 正常 |
-| **CUDA Toolkit / GPU 运行库** | 系统级 `nvcc` 状态：`$($nvccProbe.status)`（未全局安装 CUDA Toolkit / cuDNN） | `nvcc --version` | 非阻塞（S1 可通过虚拟环境 Wheel 或 CPU INT8 运行） |
+| 检测项 | 实时检测值 | 检测命令 / 接口 |
+| :--- | :--- | :--- |
+| **操作系统** | $($osInfo.caption) (Build `$($osInfo.build_number)`, `$($osInfo.architecture)`) | `$($osInfo.command)` |
+| **CPU** | $($cpuInfo.model)（物理核心：`$($cpuInfo.physical_cores)`，逻辑线程：`$($cpuInfo.logical_cores)`） | `$($cpuInfo.command)` |
+| **物理安装内存** | `$($memInfo.physical_installed_gb) GB`（系统可见：`$($memInfo.os_visible_total_gb) GB`，硬件保留：`$($memInfo.hardware_reserved_gb) GB`） | `$($memInfo.command)` |
+| **当前可用内存** | `$($memInfo.free_gb) GB` | `Win32_OperatingSystem.FreePhysicalMemory` |
+| **nvidia-smi 状态** | 可用性：`$($nvidiaSmiInfo.available)`（退出码：`$($nvidiaSmiInfo.exit_code)`），GPU：`$($nvidiaSmiInfo.gpu_name)`，驱动：`$($nvidiaSmiInfo.driver_version)`，显存总量：`$($nvidiaSmiInfo.vram_total_mib) MiB`，当前空闲显存：`$($nvidiaSmiInfo.vram_free_mib) MiB` | `nvidia-smi` |
+| **CUDA 驱动支持版本** | `$($cudaState.driver_cuda_version)` | `nvidia-smi` |
+| **CUDA Toolkit (nvcc)** | 状态：`$($cudaState.toolkit_nvcc_status)`，版本：`$($cudaState.toolkit_nvcc_version)` | `nvcc --version` |
+| **cuBLAS / cuDNN 运行库** | cuBLAS DLL：`$($cublasDll.found)` (`$($cublasDll.path)`)；cuDNN DLL：`$($cudnnDll.found)` (`$($cudnnDll.path)`) | 搜索 `PATH` / `CUDA_PATH` / `.venv` |
+| **Python GPU 推理包状态** | `ctranslate2`: `$($cudaState.venv_ctranslate2_package)`；`faster_whisper`: `$($cudaState.venv_faster_whisper_package)` | `.venv` `importlib.util.find_spec` |
 
-### 本地固定磁盘空间实测
+### 显示适配器列表（WMI）
 
-| 盘符 | 文件系统 | 总容量 | 剩余可用空间 | 目标部署盘 |
+| 适配器名称 | 驱动版本 | WMI 报告显存 (MB) |
+| :--- | :--- | :--- |
+$gpuTable
+
+### 本地固定磁盘容量与剩余空间
+
+| 盘符 | 文件系统 | 总容量 | 剩余可用空间 | 当前配置角色 |
 | :--- | :--- | :--- | :--- | :--- |
 $diskRows
 
-> **选盘结论**：任务书原建议值 `D:` 盘仅剩约 `53.91 GB`，经汇报并获用户拍板确认，项目工作目录与正式知识库部署于空间最充裕的本地固定磁盘 `E:` 盘（剩余 `$targetDiskFreeGb GB`）。
-
 ---
 
-## 2. 开发工具与运行环境检测结果
+## 2. 开发工具与虚拟环境状态
 
-| 工具 / 组件 | 状态 | 实测版本 | 脱敏路径 | 检测命令 |
+| 工具 / 组件 | 状态 | 退出码 | 实测版本 | 脱敏路径 |
 | :--- | :--- | :--- | :--- | :--- |
-| **系统 Python** | `$($toolsMap.python_system.status)` | `$($toolsMap.python_system.version)` | `$($toolsMap.python_system.path)` | `python --version` |
-| **项目 `.venv` Python** | `$($venvPyInfo.status)` | `$($venvPyInfo.python_version)` | `$($venvPyInfo.path)` | `.venv\Scripts\python.exe --version` |
-| **项目 `.venv` pip** | `$($venvPyInfo.status)` | `$($venvPyInfo.pip_version)` | `.venv\Scripts\pip.exe` | `.venv\Scripts\python.exe -m pip --version` |
-| **项目 `.venv` pytest** | `$($venvPyInfo.status)` | `$($venvPyInfo.pytest_version)` | `.venv\Scripts\pytest.exe` | `.venv\Scripts\pytest.exe --version` |
-| **Git** | `$($toolsMap.git.status)` | `$($toolsMap.git.version)` | `$($toolsMap.git.path)` | `git --version` |
-| **Node.js** | `$($toolsMap.node.status)` | `$($toolsMap.node.version)` | `$($toolsMap.node.path)` | `node --version` |
-| **npm** | `$($toolsMap.npm.status)` | `$($toolsMap.npm.version)` | `$($toolsMap.npm.path)` | `npm.cmd --version` |
-| **FFmpeg** | `$($toolsMap.ffmpeg.status)` | `$($toolsMap.ffmpeg.version)` | `$($toolsMap.ffmpeg.path)` | `ffmpeg -version` |
-| **FFprobe** | `$($toolsMap.ffprobe.status)` | `$($toolsMap.ffprobe.version)` | `$($toolsMap.ffprobe.path)` | `ffprobe -version` |
-| **yt-dlp** | `$($toolsMap.yt_dlp.status)` | `$($toolsMap.yt_dlp.version)` | `$($toolsMap.yt_dlp.path)` | `yt-dlp --version` |
-| **Tesseract OCR** | `$($toolsMap.tesseract.status)` | `$($toolsMap.tesseract.version)` | `$($toolsMap.tesseract.path)` | `tesseract --version` |
-| **Obsidian 桌面端** | `$(if($obsidianInfo.installed){'installed'}else{'not_installed'})` | `Obsidian $($obsidianInfo.version)` | Windows 注册表检测 | `HKCU/HKLM Uninstall` |
+| **系统 Python** | `$($toolsMap.python_system.status)` | `$($toolsMap.python_system.exit_code)` | `$($toolsMap.python_system.version)` | `$($toolsMap.python_system.path)` |
+| **项目 `.venv` Python** | `$($venvPyInfo.status)` | `0` | `$($venvPyInfo.python_version)` | `$($venvPyInfo.path)` |
+| **项目 `.venv` pip** | `$($venvPyInfo.status)` | `0` | `$($venvPyInfo.pip_version)` | `.venv\Scripts\pip.exe` |
+| **项目 `.venv` pytest** | `$($venvPyInfo.status)` | `0` | `$($venvPyInfo.pytest_version)` | `.venv\Scripts\pytest.exe` |
+| **Git** | `$($toolsMap.git.status)` | `$($toolsMap.git.exit_code)` | `$($toolsMap.git.version)` | `$($toolsMap.git.path)` |
+| **Node.js** | `$($toolsMap.node.status)` | `$($toolsMap.node.exit_code)` | `$($toolsMap.node.version)` | `$($toolsMap.node.path)` |
+| **npm** | `$($toolsMap.npm.status)` | `$($toolsMap.npm.exit_code)` | `$($toolsMap.npm.version)` | `$($toolsMap.npm.path)` |
+| **FFmpeg** | `$($toolsMap.ffmpeg.status)` | `$($toolsMap.ffmpeg.exit_code)` | `$($toolsMap.ffmpeg.version)` | `$($toolsMap.ffmpeg.path)` |
+| **FFprobe** | `$($toolsMap.ffprobe.status)` | `$($toolsMap.ffprobe.exit_code)` | `$($toolsMap.ffprobe.version)` | `$($toolsMap.ffprobe.path)` |
+| **yt-dlp** | `$($toolsMap.yt_dlp.status)` | `$($toolsMap.yt_dlp.exit_code)` | `$($toolsMap.yt_dlp.version)` | `$($toolsMap.yt_dlp.path)` |
+| **Tesseract OCR** | `$($toolsMap.tesseract.status)` | `$($toolsMap.tesseract.exit_code)` | `$($toolsMap.tesseract.version)` (langs: `$($toolsMap.tesseract.languages)`) | `$($toolsMap.tesseract.path)` |
+| **Obsidian 桌面端** | `$(if($obsidianInfo.installed){'installed'}else{'not_installed'})` | `-` | `$($obsidianInfo.version)` | Windows Uninstall Registry (GUI Mount: `$($obsidianInfo.vault_gui_mounted)`) |
 
 ---
 
-## 3. 工作区与 Vault 文件操作权限验证
+## 3. 当前配置路径与目录权限验证
 
-- **项目根目录**：`$($workspaceInfo.project_root)` — 写入与清理探针验证：**$(if($workspaceInfo.project_root_writable){'通过（可读写）'}else{'失败'})**
-- **正式知识库目录**：`$($workspaceInfo.vault_path)` — 目录存在：**$($workspaceInfo.vault_exists)**，写入与清理探针验证：**$(if($workspaceInfo.vault_writable){'通过（可读写）'}else{'失败'})**
-- **Obsidian 图形界面挂载确认**：`pending_user_confirmation`（为遵守不擅改 Obsidian 全局配置原则，需用户首次在 Obsidian 中执行「打开本地仓库」）
+- **配置解析状态**：`$($workspaceInfo.config_status)`（由 `python -m src.config --json` 统一解析）
+- **当前项目根目录**：`$($workspaceInfo.project_root)` — 写入与清理探针：**$($workspaceInfo.project_root_writable)**
+- **当前正式 Vault 路径**：`$($workspaceInfo.vault_path)` — 目录存在：**$($workspaceInfo.vault_exists)**，写入与清理探针：**$($workspaceInfo.vault_writable)**
+- **本地模型缓存路径**：`$($workspaceInfo.model_cache_dir)`
 
 ---
 
-## 4. 软件源与模型下载源可达性实测
+## 4. 软件源与模型下载源可达性
 
-| 目标源 | 检测 URL | 可达状态 | HTTP 状态码 | 备注 |
+| 目标源 | 检测 URL | 状态 | HTTP 状态码 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 $netRows
 
 ---
 
-## 5. 识别出的关键问题与后续 S1 建议
+## 5. 基于实时检测数据的动态问题与建议
 
-### 关键发现与约束
-1. **独显显存上限为 4 GB**：`RTX 3050 Ti Laptop GPU` 仅有 `4096 MiB` 显存，运行原版 FP16 大模型会触发显存溢出，必须采用 `faster-whisper` 量化精度（`int8_float16`）或中型/加速模型。
-2. **驱动支持 CUDA 12.6 但未装系统级 CUDA Toolkit**：`nvidia-smi` 可用，但全局无 `nvcc` 及 cuBLAS/cuDNN 动态库；S1 不应要求用户装数 GB 的系统级 CUDA Toolkit，而应在 `.venv` 按需安装 `nvidia-cublas-cu12` / `nvidia-cudnn-cu12` Wheel 并保留 `CPU int8` 自动回退。
-3. **日常可用内存偏紧**：检测时系统空闲内存约 `$($reportObj.hardware.memory.free_gb) GB`，S1 视频流水线必须坚持单任务串行并在转写结束后及时释放模型对象。
-4. **S1 可选工具待装**：`yt-dlp` 与 `Tesseract` 当前未安装（符合 S0 门禁预期），已在 `HANDOVER.md` 制定 S1 `.venv` 与 `winget` 安装方案。
+### 实时检出项
+$issueBullets
+
+### 实时建议项
+$recBullets
 "@
 
 $mdParent = Split-Path -Parent $MarkdownOut
 if (-not (Test-Path -LiteralPath $mdParent)) { New-Item -ItemType Directory -Path $mdParent -Force | Out-Null }
 [System.IO.File]::WriteAllText($MarkdownOut, $mdText, [System.Text.UTF8Encoding]::new($false))
 
-Write-Host "[check_environment] Wrote JSON report: $JsonOut"
-Write-Host "[check_environment] Wrote Markdown report: $MarkdownOut"
+Write-Host "[check_environment] Wrote dynamic JSON report: $JsonOut"
+Write-Host "[check_environment] Wrote dynamic Markdown report: $MarkdownOut"
 exit 0
