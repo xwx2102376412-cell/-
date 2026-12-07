@@ -129,36 +129,69 @@ def validate_no_reparse_in_ancestors(target_dir: Path | str, *, require_exists: 
     if not parts:
         raise PathBoundaryError(f"Invalid directory path: {target_dir!r}")
 
-    # Walk from drive anchor (e.g. 'E:\\') through each existing directory component.
-    current = Path(parts[0])
+    # Verify drive anchor itself is not a subst virtual drive redirecting elsewhere.
+    anchor = Path(parts[0])
+    if anchor.exists():
+        try:
+            anchor_resolved = anchor.resolve(strict=True)
+        except OSError as exc:
+            raise PathBoundaryError(f"Failed to resolve drive anchor {anchor}: {exc}") from exc
+        norm_anc = os.path.normcase(os.path.normpath(_strip_extended_prefix(str(anchor))))
+        norm_anc_res = os.path.normcase(os.path.normpath(_strip_extended_prefix(str(anchor_resolved))))
+        if norm_anc != norm_anc_res:
+            raise PathBoundaryError(
+                f"Drive anchor redirects across boundary ({anchor} -> {anchor_resolved}); "
+                "subst virtual drives are forbidden."
+            )
+
+    # Walk from drive anchor (e.g. 'E:\\') through each component, rejecting any reparse point
+    # while expanding legitimate Windows 8.3 short names (e.g. RUNNER~1 -> runneradmin in CI %TEMP%).
+    current = anchor
     for seg in parts[1:]:
         validate_single_segment_name(seg)
-        current = current / seg
-        if is_reparse_point(current):
+        probe = current / seg
+        if is_reparse_point(probe):
             raise PathBoundaryError(
-                f"Reparse point / symlink / NTFS junction is forbidden in boundary path: {current}"
+                f"Reparse point / symlink / NTFS junction is forbidden in boundary path: {probe}"
             )
-        if current.exists() and not current.is_dir():
-            raise PathBoundaryError(f"Expected directory but found non-directory along path: {current}")
+        if probe.exists():
+            if not probe.is_dir():
+                raise PathBoundaryError(f"Expected directory but found non-directory along path: {probe}")
+            try:
+                probe_resolved = probe.resolve(strict=True)
+            except OSError as exc:
+                raise PathBoundaryError(f"Failed to resolve directory {probe}: {exc}") from exc
+            clean_resolved = Path(_strip_extended_prefix(str(probe_resolved)))
+            if (
+                os.path.normcase(clean_resolved.drive) != os.path.normcase(anchor.drive)
+                or len(clean_resolved.parts) != len(probe.parts)
+            ):
+                raise PathBoundaryError(
+                    f"Directory component redirected unexpectedly ({probe} -> {clean_resolved}); "
+                    "mount points and junctions are forbidden."
+                )
+            current = clean_resolved
+        else:
+            current = probe
 
     if require_exists:
-        if not lexical.exists() or not lexical.is_dir():
-            raise PathBoundaryError(f"Directory does not exist or is not a directory: {lexical}")
+        if not current.exists() or not current.is_dir():
+            raise PathBoundaryError(f"Directory does not exist or is not a directory: {current}")
         try:
-            resolved = lexical.resolve(strict=True)
+            resolved = Path(_strip_extended_prefix(str(current.resolve(strict=True))))
         except OSError as exc:
-            raise PathBoundaryError(f"Failed to resolve directory {lexical}: {exc}") from exc
+            raise PathBoundaryError(f"Failed to resolve directory {current}: {exc}") from exc
 
-        norm_lex = os.path.normcase(os.path.normpath(_strip_extended_prefix(str(lexical))))
-        norm_res = os.path.normcase(os.path.normpath(_strip_extended_prefix(str(resolved))))
-        if norm_lex != norm_res:
+        norm_cur = os.path.normcase(os.path.normpath(str(current)))
+        norm_res = os.path.normcase(os.path.normpath(str(resolved)))
+        if norm_cur != norm_res:
             raise PathBoundaryError(
-                f"Directory path redirected across boundary ({lexical} -> {resolved}); "
+                f"Directory path redirected across boundary ({current} -> {resolved}); "
                 "subst drives, mount points, and junctions are forbidden."
             )
         return resolved
 
-    return lexical
+    return current
 
 
 def validate_vault_root(vault_root: Path | str) -> Path:

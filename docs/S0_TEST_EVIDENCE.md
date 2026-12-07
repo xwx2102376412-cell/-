@@ -82,3 +82,7 @@
 2. **首轮失败 2：`test_gitignore_and_precommit_security_scanner`**
    - **失败原因**：`scripts/check_repo_security.py` 中使用 `rel_posix.lstrip("./")` 归一化相对路径，Python `str.lstrip("./")` 按字符集剥离前导 `.`，将 `".env"` 误剥离为 `"env"`，导致单测样例 `".env"` 未命中精确禁传表。
    - **修复措施**：改为显式循环剥离前缀 `"./"` 并按文件名精确拦截 `.env`、`.env.*` 及含 `secret` 的敏感配置文件名。修复后全部 16 类禁传路径样例与实仓扫描 100% 通过。
+3. **云端 GitHub Actions Windows CI 排障与修复记录**：
+   - **CI 现象 1**：`windows-latest` 首轮在检查 FFmpeg 时因 `Select-Object -First 1` 提前关闭管道及预装差异报错；已改为从 GitHub 官方构建包拉取（若缺失）并直接检查完整命令退出码。
+   - **CI 现象 2**：`windows-latest` 运行账户 `runneradmin` 超过 8 字符，Windows 将 `%TEMP%`（即 `pytest` 的 `tmp_path`）设为 DOS 8.3 短路径 `C:\Users\RUNNER~1\AppData\Local\Temp\...`，导致 `validate_no_reparse_in_ancestors()` 在比对词法字符串 `RUNNER~1` 与 `resolve()` 展开的长路径 `runneradmin` 时误判为跨边界重定向。
+   - **修复措施**：在 `src/paths.py` 中保持逐级 `os.lstat` 重解析点阻断与盘符根 `subst` 虚拟盘阻断的同时，对已验证非重解析点的真实存在目录逐级规范化展开 Windows 8.3 短名称（校验盘符一致且路径层级数不变），既兼容 Windows CI 短路径临时目录，又不放过任何 Junction、符号链接、挂载点或虚拟盘重定向。
