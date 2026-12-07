@@ -9,6 +9,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Enforce UTF-8 console & Python I/O so Chinese/space paths work on English (cp1252/cp437) Windows too
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
@@ -194,8 +201,15 @@ if (-not $SkipVenv) {
         }
     }
 
-    & $ActivePython -m pip check
-    if ($LASTEXITCODE -ne 0) {
+    $prevEapCheck = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & $ActivePython -m pip check
+        $pipCheckExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEapCheck
+    }
+    if ($pipCheckExit -ne 0) {
         Write-Error "pip check reported broken package dependencies in .venv."
         exit 1
     }
@@ -230,12 +244,15 @@ if (-not [string]::IsNullOrWhiteSpace($VaultPath)) {
 }
 
 $prevPyPath2 = $env:PYTHONPATH
+$prevEapInit = $ErrorActionPreference
 try {
+    $ErrorActionPreference = "Continue"
     $pyPathRoot = if (Test-Path -LiteralPath (Join-Path $ProjectRoot "src\bootstrap_support.py")) { $ProjectRoot } else { $RepoRoot }
     $env:PYTHONPATH = $pyPathRoot
     $vaultInitOut = & $ActivePython @initArgs
     $initExit = $LASTEXITCODE
 } finally {
+    $ErrorActionPreference = $prevEapInit
     $env:PYTHONPATH = $prevPyPath2
 }
 
