@@ -88,3 +88,6 @@
 3. **缺陷 3：URL SSRF 私网 IP 拦截异常被 `except ValueError` 误捕获（`src/video_input.py::validate_online_url`）**
    - **原因**：`UnauthorizedMediaPathError` 继承自 `VideoInputError(ValueError)`；在解析字面量 IP 的 `try: ip_obj = ipaddress.ip_address(host) ... except ValueError:` 块内部直接抛出了 `UnauthorizedMediaPathError`，导致该安全异常被外层用于忽略普通域名的 `except ValueError:` 吞没。
    - **修复**：将 `try ... except ValueError:` 严格收窄为仅包裹 `ipaddress.ip_address(host)` 解析一行，将私网/环回/保留地址判断移至 `try` 块外部。修复后 `test_14_and_15_authorization_restrictions_and_cookie_ban` 全部 SSRF 用例精确拦截通过。
+4. **云端 GitHub Actions Windows CI 解释器优先级修复（`scripts/bootstrap.ps1::Find-SystemPython311Plus`）**
+   - **原因**：`windows-latest` 镜像预装 `py.exe` 启动器默认注册了旧版 `Python 3.11`（或 `3.14`），而 `actions/setup-python@v5` 配置的 `Python 3.12` 挂载于 `PATH`（`python.exe`）未写入注册表；原 `Find-SystemPython311Plus` 先查 `py -3.11` 导致 `.venv` 被创建为 `cp311`，与 `numpy==2.5.5`（要求 `>=3.12`）或 `ctranslate2==4.9.2`（`<=3.13`）预编译轮子失配。
+   - **修复**：调整 `Find-SystemPython311Plus` 优先选用 `PATH` 上的 `Python 3.12/3.13` 解释器，再按 `-3.12 -> -3.13 -> -3.11` 顺序回退探测 `py` 启动器，确保本地与云端 CI 均精准命中 `Python 3.12`。

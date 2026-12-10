@@ -165,12 +165,26 @@ if (-not [string]::IsNullOrWhiteSpace($VaultPath)) {
 }
 
 function Find-SystemPython311Plus {
+    # Prefer active PATH 'python' first when it is Python 3.12/3.13 (honors CI actions/setup-python & activated envs)
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        $prevEapPyPath = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $probe = & python -c "import sys; print(sys.executable if (3,12) <= sys.version_info[:2] <= (3,13) else '')" 2>$null
+            if ($LASTEXITCODE -eq 0 -and (-not [string]::IsNullOrWhiteSpace($probe))) {
+                $candidate = ($probe | Out-String).Trim()
+                if (Test-Path -LiteralPath $candidate) { return $candidate }
+            }
+        } catch {} finally {
+            $ErrorActionPreference = $prevEapPyPath
+        }
+    }
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        foreach ($verFlag in @("-3.11", "-3.12", "-3")) {
+        foreach ($verFlag in @("-3.12", "-3.13", "-3.11", "-3")) {
             $prevEapPy = $ErrorActionPreference
             try {
                 $ErrorActionPreference = "Continue"
-                $probe = & py $verFlag -c "import sys; print(sys.executable if sys.version_info >= (3,11) else '')" 2>$null
+                $probe = & py $verFlag -c "import sys; print(sys.executable if (3,11) <= sys.version_info[:2] <= (3,13) else '')" 2>$null
                 if ($LASTEXITCODE -eq 0 -and (-not [string]::IsNullOrWhiteSpace($probe))) {
                     $candidate = ($probe | Out-String).Trim()
                     if (Test-Path -LiteralPath $candidate) { return $candidate }
