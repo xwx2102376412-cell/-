@@ -1,4 +1,4 @@
-"""Helper CLI for reproducible S0 project & Obsidian Vault bootstrap (P1-03).
+"""Helper CLI for reproducible S0/S1 project & Obsidian Vault bootstrap (P1-03).
 
 Invoked by ``scripts/bootstrap.ps1`` to ensure:
 1. Configuration is parsed and validated by the single canonical Python loader (``src.config``).
@@ -53,6 +53,18 @@ EXPECTED_SEED_REL_PATHS: tuple[str, ...] = (
 _REQ_LINE_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*(==|>=)\s*([^\s;#]+)")
 
 
+def _normalize_pep440_version(ver: str) -> str:
+    """Normalize leading zeros in numeric version segments per PEP 440 (stdlib-only).
+
+    Example: ``2026.12.06`` -> ``2026.12.6`` (matching PyPI / pip normalized ``yt-dlp`` metadata).
+    """
+    parts = [p.strip() for p in ver.strip().split(".")]
+    norm_parts = [str(int(p)) if p.isdigit() else p.lower() for p in parts]
+    # Trim trailing '.0' segments only when comparing pure release numbers? Keep segment count
+    # canonical for integer components (PEP 440 strips leading zeros per segment: 06 -> 6).
+    return ".".join(norm_parts)
+
+
 def check_requirements_satisfied(requirements_file: Path) -> tuple[bool, list[str]]:
     """Verify whether all pinned/minimum packages in ``requirements.txt`` are installed."""
     if not requirements_file.is_file():
@@ -74,13 +86,16 @@ def check_requirements_satisfied(requirements_file: Path) -> tuple[bool, list[st
             missing_or_mismatched.append(f"{pkg_name} not installed (required {op}{req_ver})")
             continue
 
-        if op == "==" and installed_ver != req_ver:
+        norm_installed = _normalize_pep440_version(installed_ver)
+        norm_required = _normalize_pep440_version(req_ver)
+
+        if op == "==" and norm_installed != norm_required:
             missing_or_mismatched.append(
                 f"{pkg_name} version mismatch: installed {installed_ver}, required =={req_ver}"
             )
         elif op == ">=":
-            inst_tuple = tuple(int(x) if x.isdigit() else 0 for x in installed_ver.split("."))
-            req_tuple = tuple(int(x) if x.isdigit() else 0 for x in req_ver.split("."))
+            inst_tuple = tuple(int(x) if x.isdigit() else 0 for x in norm_installed.split("."))
+            req_tuple = tuple(int(x) if x.isdigit() else 0 for x in norm_required.split("."))
             if inst_tuple < req_tuple:
                 missing_or_mismatched.append(
                     f"{pkg_name} version too old: installed {installed_ver}, required >={req_ver}"
@@ -186,7 +201,7 @@ def _main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
 
-    ap = argparse.ArgumentParser(description="S0 reproducible bootstrap helper.")
+    ap = argparse.ArgumentParser(description="S0/S1 reproducible bootstrap helper.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     req_p = sub.add_parser("check-reqs", help="Verify requirements.txt packages in active interpreter.")

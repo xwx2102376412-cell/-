@@ -1,4 +1,4 @@
-"""Video-to-Obsidian S0 core configuration and path boundary package."""
+"""Video-to-Obsidian S0/S1 configuration, boundary guards, and video evidence engine."""
 
 from .config import (
     ALLOWED_RETENTION_MODES,

@@ -1,4 +1,4 @@
-"""Real execution environment, dynamic report, FFmpeg, and repo security tests (S0)."""
+"""Real execution environment, dynamic report, FFmpeg, and repo security tests (S0 + S1)."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def test_venv_python_and_pip_executable() -> None:
 
 
 def test_settings_example_and_local_load() -> None:
-    """Verify TOML configuration loads accurately with safe S0 defaults."""
+    """Verify TOML configuration loads accurately with safe S0/S1 defaults."""
     example_cfg = REPO_ROOT / "config" / "settings.example.toml"
     assert example_cfg.is_file()
 
@@ -78,9 +78,10 @@ def test_settings_example_and_local_load() -> None:
 
 
 def test_project_directory_structure_complete() -> None:
-    """Verify all required S0 project directories, seed templates, and CI workflow exist."""
+    """Verify all required S0 & S1 project directories, modules, skill, seed templates, and CI workflow exist."""
     expected_dirs = [
         ".agents/skills",
+        ".agents/skills/video-to-obsidian",
         "src",
         "scripts",
         "config",
@@ -112,6 +113,12 @@ def test_project_directory_structure_complete() -> None:
         "scripts/bootstrap.ps1",
         "scripts/check_repo_security.py",
         ".github/workflows/s0-ci.yml",
+        ".agents/skills/video-to-obsidian/SKILL.md",
+        "src/video_input.py",
+        "src/transcription.py",
+        "src/keyframes.py",
+        "src/timeline.py",
+        "src/cli.py",
         "config/obsidian_seed/00_知识导航/知识库使用说明.md",
         "config/obsidian_seed/00_知识导航/知识导航.md",
         "config/obsidian_seed/90_模板/基础课程笔记模板.md",

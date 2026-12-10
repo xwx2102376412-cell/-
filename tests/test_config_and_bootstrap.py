@@ -204,7 +204,7 @@ def test_fresh_clone_full_bootstrap_and_second_run_idempotency(tmp_path: Path) -
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=180,
+        timeout=300,
         check=False,
     )
     assert run1.returncode == 0, f"First bootstrap failed:\nSTDOUT:\n{run1.stdout}\nSTDERR:\n{run1.stderr}"

@@ -1,102 +1,82 @@
-# Video-to-Obsidian 系统架构与 Whisper 部署评估（S0）
+# Video-to-Obsidian 系统架构与 Whisper 部署架构（S1 已落地版）
 
 ## 1. 架构总体视图
 
-`Video-to-Obsidian` 采用**单机本地、文件状态流转、证据门禁优先**的轻量级模块化架构。系统不依赖外部数据库服务、微服务组件、Web 后台或向量检索（RAG），所有状态与产物均可直接通过本地文件系统与后续轻量状态库审计与恢复。
+`Video-to-Obsidian` 采用**单机本地、文件状态流转、证据门禁优先**的模块化架构。系统不依赖微服务、向量数据库（RAG）或 Web 管理后台，所有状态与证据产物均通过受控本地文件系统与 JSON 证据清单可追溯、可恢复、可审计。
+
+> **当前阶段实现边界（S1）**：图中 **实线模块（输入校验 → 字幕/Whisper 转写 → 场景关键帧/可选 OCR → 时间轴对齐 → 本地标准化证据包 `workspace/jobs/<job_id>/`）** 已在 S1 全部实现并通过实测；虚线后续模块（S2 知识提炼、S3 Vault 受控入库、S4 审核更新、S5 自动监听工作流）保持隔离未启用，**S1 对正式 Obsidian Vault 严格零写入**。
 
 ```mermaid
 flowchart LR
-    A["输入源: Agent直接指令 / 本地视频 / 在线链接 / inbox目录"] --> B["采集与预处理层 (workspace/)"]
-    B --> C["语音转写与质量门禁 (faster-whisper / 字幕阶梯)"]
-    B --> D["场景关键帧与OCR索引 (FFmpeg / 可选Tesseract)"]
-    C --> E["时间轴证据对齐 (timeline + transcript)"]
+    A["授权输入源: 本地视频路径 / 公开合法URL / inbox/"] --> B["输入与授权校验 (src/video_input.py)"]
+    B --> C["三级字幕与本地ASR引擎 (src/transcription.py)"]
+    B --> D["场景关键帧与可选OCR (src/keyframes.py)"]
+    C --> E["时间轴对齐与状态去重编排 (src/timeline.py)"]
     D --> E
-    E --> F["知识提炼与安全脱敏 (review/)"]
-    F --> G{"自动审核门禁 (安全/证据/去重)"}
-    G -- "通过 (approved)" --> H["受控写入器 (src/paths.py)"]
-    H --> I["Obsidian-Knowledge-Vault (正式入库 + 归档记录 archive/)"]
-    G -- "存疑 (needs_verification)" --> J["07_待验证知识/ 或人工复核"]
-    G -- "失败/阻断 (rejected)" --> K["failed/ 隔离与诊断日志"]
+    E --> F["标准化本地证据包 (workspace/jobs/job_id/)"]
+    F -. "S2+ (当前未启用)" .-> G["知识提炼与安全审核 (review/)"]
+    G -. "S3+ 审核通过" .-> H["Vault边界守卫写入 (src/paths.py -> Vault)"]
 ```
 
 ---
 
-## 2. 核心目录状态机、统一配置与路径安全边界
+## 2. 模块职责与数据流设计
 
-### 2.1 状态目录职责
+### 2.1 基础底座模块（S0 + S0-R01/R02 加固）
 
-| 阶段目录 | 职责 | 安全与持久化策略 |
-| :--- | :--- | :--- |
-| `inbox/` | 接收待处理本地视频文件 | **只读消费，严禁自动删除原始视频** |
-| `workspace/` | 存放单任务临时音频（16kHz WAV）、候选关键帧、`transcript.json`、`timeline.json` | 严格位于 `project_root` 内，严禁与正式 Vault 重叠 |
-| `review/` | 存放待审核 Markdown 草稿、引用核查表与安全扫描结果 | 未通过门禁前，任何内容不得跨越此目录进入 Vault |
-| `archive/` | 存放已成功入库任务的处理摘要、文件指纹与映射清单 | 用于幂等防重与审计回溯 |
-| `failed/` | 存放转写质量不达标、资源不足、网络受阻或疑似注入的失败包 | 记录具体错误码、原因与重试建议 |
-| `data/` | 本地运行状态数据与模型权重缓存（`data/models/`） | 严格限制在项目目录内，严禁与 Vault 或其他阶段目录重叠 |
-| `Vault` | 外部正式知识库（`vault_path`） | 必须完全独立于 `project_root` 之外，仅允许经 `src/paths.py` 受控写入 |
+| 模块 / 脚本 | 核心职责与安全机制 |
+| :--- | :--- |
+| `src/config.py` | 唯一权威 `tomllib` 配置加载器（`python -m src.config --json`）。强制运行目录位于 `project_root` 内、`vault_path` 与项目/运行目录零重叠、枚举白名单校验，配置损坏绝不静默回退。 |
+| `src/paths.py` | 正式 Vault 文件系统守卫。从盘符根逐级拦截祖先/根目录/子路径符号链接与 NTFS Junction 重解析点（兼容短路径展开），拦截 Windows 设备保留名、尾随空格/句点、非法字符与 ADS（`:`），强制 `O_CREAT \| O_EXCL` 独占创建与 `st_nlink > 1` 硬链接保护。 |
+| `src/bootstrap_support.py` & `scripts/bootstrap.ps1` | 可重复初始化引擎。在创建任何项目目录或 `.venv` 前预先阻断 `ProjectRoot` 及祖先重解析点（`S0-R02`），按 PEP 440 规范校验 `requirements.txt` 与 `pip check`，并向目标 Vault 非破坏性播撒 5 份通用模板。 |
+| `scripts/check_repo_security.py` | 提交前与 CI 安全审计器。基于 NUL 分隔的 `git ls-files --stage -z` 与 `git cat-file --batch` 逐字节扫描 **Git Index 实际暂存区 Blob**（`S0-R01`），并与未暂存工作区告警清晰分离。 |
 
-### 2.2 统一配置解析与安全校验（`src/config.py`）
+### 2.2 S1 视频处理引擎模块
 
-- Python 标准库 `tomllib`（`python -m src.config --json`）作为 Python 模块与所有 PowerShell 脚本（`bootstrap.ps1`、`check_environment.ps1`）的**唯一权威配置解析源**，消除正则解析分歧。
-- 强制校验：
-  - 所有运行目录（`inbox`、`workspace`、`review`、`archive`、`failed`、`data`、`logs`、`model_cache_dir`）必须严格位于授权 `project_root` 内部，严禁越出项目范围；
-  - `vault_path` 严禁与 `project_root` 或任何运行目录重叠（相等或互为父子目录均拒绝），各阶段运行目录之间严禁互相重叠；
-  - `review_mode` 与 `source_video_retention` 必须属于明确枚举白名单；
-  - 拒绝 Windows 盘符相对路径（如 `C:foo`）与无盘符根路径（如 `\foo`）；当本地 `config/settings.toml` 非法时明确报错退出，**绝不静默回退至其他目录或模板配置**。
+| 模块 / 入口 | 核心职责与关键算法 |
+| :--- | :--- |
+| `src/video_input.py` | **输入校验与元数据探测**：仅允许显式指定路径或 `inbox/`、`workspace/` 内无重解析点的媒体文件（绝不全盘扫描）；流式计算 `SHA-256`；调用 `ffprobe` 校验真实容器音视频流、分辨率、帧率、时长及独立字幕流；提供受控 `yt-dlp` 下载封装（硬编码禁用 `--cookies` / `--cookies-from-browser`，遇登录墙/限流/验证码立即抛出 `SourceBlockedError` 标记 `blocked`）。 |
+| `src/transcription.py` | **三级字幕与本地 Whisper 引擎**：按 `1. 人工外挂字幕 -> 2. 原语言内嵌/平台非机翻字幕轨 -> 3. 本地 faster-whisper 转写` 优先级执行，显式过滤机器翻译轨（`auto_translated`）；通过 `threading.Lock` 保证全局单任务串行，转写完毕在 `finally` 中 `del model` + `gc.collect()` 释放显存与主机内存；支持 Windows `.venv` 内 CUDA 12 DLL 动态挂载与 **GPU 异常自动降级 `CPU int8`**；内置无空格中文滚动字幕去重与覆盖率/复读率/时间戳质量门禁（`pass` / `warning` / `fail`）。 |
+| `src/keyframes.py` | **自适应关键帧提取与可选 OCR**：预采样评估视频画面动态类型（`static_slide_or_talking_head` vs `slide_or_screen_tutorial` vs `high_motion_video`）；首帧保底 + FFmpeg `select='gt(scene,T)'` + `showinfo` 解析精确 `pts_time` + 最小时间间隔过滤 + 8x8 灰度均值哈希（aHash）汉明距离去重 + 最大无画面间隙自动补帧；支持按指定时间戳与时间片段补充截图；Tesseract OCR（`chi_sim+eng`）缺失时优雅降级并记录 `tesseract_not_installed`。 |
+| `src/timeline.py` | **时间轴对齐、证据包封装与去重状态机**：将每张关键帧按归属窗口 `[frame_i.ts, min(frame_{i+1}.ts, frame_i.ts + max_window)]` 与转写片段对齐生成 `timeline.json`，所有图片路径强制校验为包内安全相对路径（`frames/...`）；维护 `data/s1_jobs_index.json`（状态涵盖 `pending`、`processing`、`completed`、`failed`、`blocked`），相同 `SHA-256 + 配置指纹` 自动复用已验证有效证据包，损坏或半成品残留自动隔离清理并重跑。 |
+| `src/cli.py` & `.agents/skills/video-to-obsidian/SKILL.md` | **统一 CLI 与项目级 Antigravity Skill**：提供 `python -m src.cli process-video --input/--url` 与 `probe` 子命令，以及标准化 Skill 编排规约。 |
 
-### 2.3 Vault 路径安全守卫与并发竞态说明（`src/paths.py`）
+### 2.3 标准化本地证据包结构（`workspace/jobs/<job_id>/`）
 
-1. **重解析点全链路阻断**：从盘符根目录（如 `E:\`）起，逐级对 Vault 上级祖先目录、Vault 根目录本身及 Vault 内目标子路径执行 `os.lstat`（检查 `FILE_ATTRIBUTE_REPARSE_POINT`、`is_symlink()`、`is_junction()`），并比对词法绝对路径与 `resolve()` 最终路径。任何符号链接、NTFS 目录联接（Junction）、挂载点或 `subst` 虚拟盘重定向一律抛出 `PathBoundaryError`，禁止通过重解析点改变配置声明的安全边界。
-2. **Windows 非法路径全量拦截**：拦截 `..` 穿越、设备保留名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`/`CONIN$` 等，含带扩展名形式）、尾随空格、尾随句点、控制字符、非法字符（`<>:"/\|?*`）及 NTFS 备用数据流（ADS `:`）。
-3. **默认独占创建与硬链接保护**：
-   - 默认模式（`allow_overwrite=False`）使用内核级独占标志 `os.O_CREAT | os.O_EXCL` 创建新文件，遇已有笔记立即抛出 `FileExistsError`；
-   - S0 及默认配置下，未经显式双标志授权（`allow_overwrite=True` 且 `overwrite_authorized=True`）调用覆盖模式一律抛出 `PermissionError`；
-   - 即使在显式授权覆盖场景下，写入前仍强制检查 `os.lstat(target).st_nlink`：一旦检测到 `st_nlink > 1`（硬链接）立即抛出 `PathBoundaryError` 拒绝修改，并通过同目录独占临时文件 + `os.replace` 替换，防止借硬链接篡改 Vault 外部文件。
-4. **TOCTOU 竞态窗口限制诚实声明**：
-   - 本模块通过“逐级无重解析创建子目录 → `os.open` 前二次校验整条祖先链 → `O_CREAT | O_EXCL` 原子创建 → `os.fstat` 校验链接数 → 写入后复核根目录”尽可能缩小了检查与使用之间的时间窗口（TOCTOU）。
-   - **客观限制**：由于 Windows 标准 Python 运行在用户态，底层通过路径字符串调用 Win32 API，不具备类 POSIX 目录文件描述符相对打开（`openat` + `O_NOFOLLOW`）或原生 NT 内核 `OBJ_DONT_REPARSE` 逐跳句柄锁能力。**因此本实现不宣称能够百分百绝对抵御拥有本地目录写权限的恶意并发进程在微秒级时间窗内实施的目录替换攻击**，系统安全基线假定受控本地磁盘目录在写入瞬间不被恶意本地高权限进程并发篡改。
+```text
+workspace/jobs/<job_id>/
+├── metadata.json           # 视频元数据、SHA-256、音视频/字幕流信息（路径已脱敏）
+├── transcript.json         # 结构化时间戳字幕、来源标识与质量评估详情
+├── transcript.srt          # 标准 SubRip 时间轴字幕文件（UTF-8）
+├── timeline.json           # 关键帧与口播字幕、可选 OCR 对齐时间轴（含包内安全相对路径）
+├── quality_report.json     # 质量门禁报告（eligible_for_s2_knowledge_generation，ready_for_vault_write=false）
+├── processing_report.json  # 步骤耗时、Whisper 设备/量化/降级记录、OCR 状态与汇总指标
+└── frames/                 # 场景关键帧 JPEG 图像（frame_0001_000000ms.jpg ...）
+```
 
 ---
 
-## 3. Whisper 本地后续部署策略评估（仅架构规划，S0 未安装/未验证）
+## 3. Whisper 本地部署实测架构（S1 基准测试已验证）
 
-> **重要声明**：S0 阶段未安装 `faster-whisper`、未下载任何语音模型权重。以下所有模型均为**待测候选方案（Unverified Candidates）**，**不得视为已在本机验证可运行**，亦不预设任何转写速度数据；最终生产模型必须完全由 S1 阶段真实中文视频基准测试结果决定。
+详见完整实测报告：[docs/S1_WHISPER_BENCHMARK.md](S1_WHISPER_BENCHMARK.md)。
 
-### 3.1 本机实测资源边界（动态检测基线）
+### 3.1 硬件与运行库实测状态
 
-- **CPU**：`AMD Ryzen 7 5800H`（8 物理核心 / 16 逻辑线程）
-- **物理内存**：安装总量 `16 GB`（系统可见 `13.86 GB`，核显硬件保留约 `2 GB`；日常桌面活跃状态下空闲内存常处于 `2.5 – 3.2 GB` 紧俏区间）
-- **独立显卡**：`NVIDIA GeForce RTX 3050 Ti Laptop GPU`，专用显存 **`4096 MiB`**（驱动 `561.09` 支持最高 `CUDA 12.6`；当前未安装 `nvcc` 及 `cuBLAS`/`cuDNN` 动态运行库）
-- **模型缓存目录**：由配置项 `model_cache_dir` 指定（当前配置为项目内 `data/models`），禁止默认写入系统盘用户主目录缓存。
+- **主机硬件**：`AMD Ryzen 7 5800H`（8C/16T），物理内存 `16 GB`（OS 可见 `13.86 GB`，日常空闲内存 `1.20 – 2.50 GB`），独显 `NVIDIA GeForce RTX 3050 Ti Laptop GPU`（`4096 MiB` VRAM，驱动 `561.09`）。
+- **免系统级 Toolkit 的 GPU 运行库方案**：在项目独立 `.venv` 中按需安装官方 Wheel（`nvidia-cublas-cu12==12.9.2.10`、`nvidia-cudnn-cu12==9.29.0.40`、`nvidia-cuda-nvrtc-cu12==12.9.86`，记录于可选清单 `requirements-cuda.txt`），由 `src/transcription.py::configure_windows_cuda_dll_paths()` 在进程内局部注册 DLL 目录。**不依赖系统级 CUDA Toolkit（`nvcc`），且在纯 CPU 机器或 GitHub Actions CI 上仅需 `requirements.txt` 即可独立运行 `CPU int8`。**
 
-### 3.2 S1 候选模型测试优先级顺序
+### 3.2 实测模型选型结论
 
-综合 `4096 MiB` 显存上限与 `< 3.5 GB` 日常可用系统内存约束，S1 阶段采用保守递进策略，严格按以下优先级顺序开展基准测试（后端候选：`faster-whisper` / CTranslate2）：
+基于 `29.378s` 含 1688/AI/工程术语的人工核对中文测试音频（113 字参考真值）实测：
 
-1. **优先级 1（首选基线测试）**：`small` — `CUDA int8_float16`
-   - 理由：参数量小（约 244M），显存与主机内存加载峰值最低，最适合在 4GB 显存 + 低空闲内存机器上率先验证 CUDA 运行库链路与基础中文可用性（当前状态：**候选待验证**）。
-2. **优先级 2（主力精度升级测试）**：`medium` — `CUDA int8_float16`
-   - 理由：在 `small` 稳定跑通后测试中英专业术语识别提升幅度，观察 4GB 显存及系统内存余量是否处于安全水位（当前状态：**候选待验证**）。
-3. **优先级 3（条件性探索测试）**：`large-v3-turbo` — **仅在前两项显存余量充裕、内存无抖动且 CTranslate2 版本兼容性允许时再纳入测试**
-   - 理由：参数量约 809M，虽然解码层较少，但在主机空闲内存低于 3GB 时模型初始化阶段存在触发系统内存换页或显存紧平衡的风险，不作为盲目默认项（当前状态：**候选待验证**）。
-4. **优先级 4（强制无 GPU 兼容性兜底）**：`small` — `CPU int8`
-   - 理由：完全不依赖 NVIDIA 驱动、`cuBLAS` 或 `cuDNN`；当机器无兼容 GPU、CUDA 运行库未就绪或 GPU 显存异常时作为保底可运行路径（当前状态：**候选待验证**）。
+| 方案角色 | 模型与 Revision | 推理设备与量化 | 实测 RTF | 峰值显存 | 进程工作集峰值 | 实测中文 CER | 结论 |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **S1 默认主力方案** | `Systran/faster-whisper-small` (`536b066...`) | `CUDA` + `int8_float16` | **`0.0821`** (12.18x 实时) | **`428 MiB`** (余量 >3.6 GiB) | `811.23 MB` | **`0.88%`** (1/113) | **正式选用** |
+| **强制无 GPU 兜底方案** | `Systran/faster-whisper-small` (`536b066...`) | `CPU` + `int8` (8 线程) | **`0.3620`** (2.76x 实时) | `0 MiB` 增量 | `1286.50 MB` | **`0.88%`** (1/113) | **已验证可用** |
+| 候选升级方案（未下载） | `medium` / `large-v3-turbo` | `CUDA` + `int8_float16` | 未测试 | 未测试 | 未测试 | 未测试 | 因 `small` 已达 0.88% CER 且主机空闲内存仅 ~1.2–1.7 GB，按任务书最小充分原则无需升级 |
 
-*注：原版 `large-v3` 因显存与内存开销明显超出 4GB 独显安全红线，不纳入本机常规候选。*
+### 3.3 已落地的资源保护与自动降级机制
 
-### 3.3 资源调度、释放与异常降级原则（S1 强制架构约束）
-
-1. **严格单任务串行执行**：全局同一时刻仅允许处理 1 个视频任务，且同一任务内严格按「音频提取 → 语音转写 → 释放转写模型 → FFmpeg 场景关键帧提取 → 文本提炼」顺序串行执行，严禁并发加载多个模型或并行解码多路视频。
-2. **模型与显存资源显式释放**：单次转写生成 `transcript.json` 后，必须立即关闭并删除模型引用（`del model`）、调用 `gc.collect()` 回收主机内存与底层 CTranslate2 显存池，再进入后续阶段。
-3. **系统内存不足（Low RAM / OOM）处理原则**：
-   - 转写启动前实时检查操作系统空闲物理内存；
-   - 若空闲内存过低或运行期捕获 `MemoryError`，禁止原地死循环重试：若当前尝试的是 `large-v3-turbo` 或 `medium`，只允许向更轻量的 `small` 降级一次；若 `small` 仍因内存不足失败，立即中止该任务、保留原视频文件不动，并将内存快照与失败原因写入 `failed/`。
-4. **GPU 与 CUDA 异常处理原则**：
-   - CUDA 绝不作为系统强制依赖；若 S1 选择启用 GPU，仅在项目 `.venv` 内按需安装受控 Wheel（`nvidia-cublas-cu12`、`nvidia-cudnn-cu12`）并局部注入 DLL 搜索路径，不改动系统全局环境；
-   - 运行期一旦捕获 CUDA 初始化失败、DLL 缺失、驱动报错或 `CUDA out of memory` 异常，立即销毁异常上下文，自动降级切换至 **优先级 4（`small` + `CPU int8`）** 或按任务策略记录明确诊断日志退回 `failed/`。
-
-### 3.4 S1 真实中文视频基准测试（Benchmark）决策方案
-
-- **测试样本**：准备 3 段本地短中文视频（普通话口播、含中英术语录屏、含长静音停顿实操片段，不入 Git 仓库）。
-- **实测采集项**：模型冷启动内存/显存增量、转写过程显存峰值（MiB）与系统内存峰值（MB）、实时率 `RTF`、中文字符错误率（CER）、静音段复读率（`repetition_ratio`）及异常恢复表现。
-- **准出准则**：仅当某一候选组合在实测中满足“零 OOM、显存峰值留有 >= 800 MiB 余量、中文识别达标且模型释放后内存正常回落”时，方可写入配置文件作为 S1 正式默认模型。
+1. **简体中文引导词锚定**：通过简体中文标点引导提示词 + `condition_on_previous_text=False` + `vad_filter=True`，有效消除长音频繁简漂移与静音段循环复读幻觉。
+2. **单实例互斥锁与即时回收**：模块级 `_WHISPER_LOCK` 阻止并发加载，转写结束后立即释放 CTranslate2 模型对象并触发 `gc.collect()`（实测显存从 `428 MiB` 回落至 `140 MiB`）。
+3. **GPU -> CPU INT8 自动无缝回退**：当 CUDA 设备不可用、缺少 `cublas64_12.dll` 或发生显存不足异常时，自动捕获异常、释放上下文并回退至 `CPU int8` 完成转写，同时将精确异常原因写入 `transcript.json` 与 `processing_report.json` 的 `fallback_reason` 字段。

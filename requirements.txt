@@ -1,9 +1,20 @@
-# Video-to-Obsidian S0 Base Dependencies
-# Python >= 3.11 (Verified on Python 3.12.6 in isolated .venv)
-# S1 planned dependencies (faster-whisper, yt-dlp, etc.) are intentionally omitted in S0.
+# Video-to-Obsidian S1 Reproducible Core Dependencies (Cross-platform / CPU INT8 baseline)
+# Verified on Python 3.12.6 in isolated .venv.
+# Optional Windows NVIDIA CUDA 12 runtime wheels are listed separately in requirements-cuda.txt
+# so CPU-only hosts and CI runners never require CUDA as a mandatory system dependency.
 pytest==9.2.0
 colorama==0.4.6
 iniconfig==2.3.1
 packaging==26.4
 pluggy==1.7.0
 pygments==2.21.0
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+onnxruntime==1.32.0
+huggingface-hub==2.6.0
+tokenizers==0.23.3
+av==15.1.0
+numpy==2.5.5
+pyyaml==6.0.4
+tqdm==4.70.1
+yt-dlp==2026.12.6
