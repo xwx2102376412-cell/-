@@ -1,4 +1,4 @@
-# Video-to-Obsidian 配置模板 (S0)
+# Video-to-Obsidian 配置模板 (S0-S2)
 # 使用说明：复制本文件为 config/settings.toml 进行本地机器专属配置。
 # config/settings.toml 已被 .gitignore 排除，请勿将机器专属隐私路径或密钥写入本模板文件。
 
@@ -9,37 +9,41 @@ project_root = "."
 vault_path = "../Obsidian-Knowledge-Vault"
 # 视频输入目录（待处理视频投递区）
 inbox_dir = "inbox"
-# 临时处理目录（转写音频、中间切帧等临时产物）
+# 临时处理目录（转写音频、中间切帧与视频证据包目录）
 workspace_dir = "workspace"
-# 审核目录（待审核草稿与证据包）
+# 审核目录（S2 待审核知识草稿包输出目录）
 review_dir = "review"
 # 归档目录（已完成处理的记录与归档元数据）
 archive_dir = "archive"
 # 失败目录（处理失败或审核拒绝的隔离记录）
 failed_dir = "failed"
-# 数据目录（状态库、去重索引等本地运行数据）
+# 数据目录（SQLite 状态库、跨进程锁、去重索引等本地运行数据）
 data_dir = "data"
 # 日志目录（运行审计与错误日志）
 logs_dir = "logs"
-# 本地模型缓存路径（S1 Whisper 等模型权重本地存放位置）
+# 本地模型缓存路径（Whisper 等模型权重本地存放位置）
 model_cache_dir = "data/models"
 
 [general]
 # 默认识别与输出语言
 default_language = "zh"
+# 默认知识提炼领域配置名（对应 config/domains/<name>.toml）
+default_domain = "general"
 
 [workflow]
 # 审核模式："auto_audit_gate"（自动分析、自动审核、审核通过后写入） | "manual_confirm"
 review_mode = "auto_audit_gate"
-# 文件夹监听开关（S0 阶段必须保持 false，禁止自动开启监听）
+# 文件夹监听开关（S0-S2 阶段必须保持 false，禁止自动开启监听）
 watch_enabled = false
 # 原始视频保留策略："keep_original"（保留原视频，严禁自动删除） | "move_to_archive_keep_file"
 source_video_retention = "keep_original"
 
 [security]
-# 默认禁止未经授权的云端媒体/字幕/笔记上传
+# 默认禁止未经授权的云端媒体/字幕/截图/笔记上传
 allow_cloud_media_upload = false
 # 默认禁止自动读取浏览器 Cookie 或系统凭据
 allow_browser_cookies = false
 # 正式写入仅限 vault_path 边界内，默认禁止未授权覆盖已有用户笔记
 allow_overwrite_existing_notes = false
+# 在线视频下载策略（S2 A1）："disabled"（默认禁用，优先保障本地安全） | "verified_platforms_only"（仅允许已验证公开视频平台域名）
+online_video_policy = "disabled"

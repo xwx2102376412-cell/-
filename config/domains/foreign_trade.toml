@@ -1,0 +1,33 @@
+# 外贸与跨境B2B/B2C业务领域配置 (foreign_trade)
+domain_id = "foreign_trade"
+display_name = "外贸与跨境出海"
+description = "适用于国际贸易术语、跨境选品、海外询盘跟进、报关物流与结汇合规课程。"
+default_tags = ["外贸", "跨境业务"]
+
+canonical_terms = [
+  "FOB",
+  "CIF",
+  "EXW",
+  "DDP",
+  "MOQ",
+  "OEM",
+  "ODM",
+  "形式发票",
+  "装箱单",
+  "提单",
+  "信用证",
+  "询盘转化",
+]
+
+[extraction_preferences]
+prefer_visual_for_tables_and_ui = true
+max_quiz_core_topics = 2
+max_quiz_items = 3
+require_explicit_unverified_platform_rule_warning = true
+
+[[homophone_rules]]
+wrong = "行式发票"
+canonical = "形式发票"
+context_keywords = ["PI", "报价", "客户", "打款", "外贸"]
+require_visual_or_context = true
+reason = "外贸单证“形式发票（Proforma Invoice）”常见同音误识"

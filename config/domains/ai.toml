@@ -1,0 +1,33 @@
+# 人工智能与大模型应用领域配置 (ai)
+domain_id = "ai"
+display_name = "人工智能与大模型工程"
+description = "适用于机器学习、大语言模型、Agent工作流、语音视觉多模态与提示词工程课程。"
+default_tags = ["AI", "大模型工程"]
+
+canonical_terms = [
+  "Prompt",
+  "Agent",
+  "RAG",
+  "Embedding",
+  "Transformer",
+  "Whisper",
+  "Token",
+  "微调",
+  "推理量化",
+  "提示词注入",
+  "上下文窗口",
+  "多模态",
+]
+
+[extraction_preferences]
+prefer_visual_for_tables_and_ui = true
+max_quiz_core_topics = 2
+max_quiz_items = 3
+require_explicit_unverified_platform_rule_warning = true
+
+[[homophone_rules]]
+wrong = "提示词注录"
+canonical = "提示词注入"
+context_keywords = ["安全", "Prompt", "模型", "Agent"]
+require_visual_or_context = true
+reason = "AI安全术语“提示词注入”同音误识"

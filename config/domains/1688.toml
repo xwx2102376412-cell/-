@@ -1,0 +1,94 @@
+# 1688 B2B 电商运营领域配置 (1688)
+# 注意：本文件仅管理术语识别、同音候选与分类标签偏好；严禁预设所有视频都包含下列概念。
+domain_id = "1688"
+display_name = "1688电商与供应链运营"
+description = "适用于1688平台店铺运营、产品内功、B2B选品与获客实操课程。"
+default_tags = ["1688运营", "B2B电商"]
+
+# 任务书第 6 节优先支持的 1688 核心术语候选表
+canonical_terms = [
+  "诚信通",
+  "交易勋章",
+  "产品内功",
+  "店铺内功",
+  "搜索排名",
+  "商品标题",
+  "商品主图",
+  "详情页",
+  "关键词",
+  "精准获客",
+  "全站销货",
+  "智客通",
+  "采购指数",
+  "镇店之宝",
+  "五星商品",
+  "件重尺",
+  "实测图验真",
+  "商机市场",
+  "二级类目",
+  "混批",
+  "一件代发",
+]
+
+[extraction_preferences]
+prefer_visual_for_tables_and_ui = true
+max_quiz_core_topics = 2
+max_quiz_items = 3
+require_explicit_unverified_platform_rule_warning = true
+
+# 同音错误候选规则：必须结合画面证据或严格共现上下文核验；证据不足时保留原文并标记存疑
+[[homophone_rules]]
+wrong = "陈心通"
+canonical = "诚信通"
+context_keywords = ["1688", "店铺", "开通", "会员", "年费", "阿里"]
+require_visual_or_context = true
+reason = "1688基础会员服务“诚信通”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "诚心通"
+canonical = "诚信通"
+context_keywords = ["1688", "店铺", "会员"]
+require_visual_or_context = true
+reason = "1688“诚信通”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "教育薪账"
+canonical = "交易勋章"
+context_keywords = ["1688", "店铺", "内功", "采购指数", "等级", "星级", "交易"]
+require_visual_or_context = true
+reason = "1688店铺层级指标“交易勋章”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "交易新章"
+canonical = "交易勋章"
+context_keywords = ["1688", "店铺", "等级", "内功"]
+require_visual_or_context = true
+reason = "1688店铺层级指标“交易勋章”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "产品内供"
+canonical = "产品内功"
+context_keywords = ["1688", "店铺", "标题", "主图", "详情"]
+require_visual_or_context = true
+reason = "“产品内功”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "详情业"
+canonical = "详情页"
+context_keywords = ["主图", "标题", "转化", "商品", "设计"]
+require_visual_or_context = true
+reason = "电商“详情页”常见语音同音误识"
+
+[[homophone_rules]]
+wrong = "全站消货"
+canonical = "全站销货"
+context_keywords = ["1688", "投放", "推广", "精准获客"]
+require_visual_or_context = true
+reason = "1688推广工具“全站销货”同音候选"
+
+[[homophone_rules]]
+wrong = "志客通"
+canonical = "智客通"
+context_keywords = ["1688", "客服", "接待", "询盘"]
+require_visual_or_context = true
+reason = "1688工具“智客通”同音候选"

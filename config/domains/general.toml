@@ -1,0 +1,30 @@
+# 通用基础领域配置 (general)
+domain_id = "general"
+display_name = "通用知识领域"
+description = "适用于不特定垂直行业的通用课程、讲座与方法论视频。"
+default_tags = ["通用知识", "视频学习"]
+
+canonical_terms = [
+  "SOP",
+  "KPI",
+  "ROI",
+  "OKR",
+  "复盘",
+  "方法论",
+  "闭环",
+  "关键帧",
+  "时间戳",
+]
+
+[extraction_preferences]
+prefer_visual_for_tables_and_ui = true
+max_quiz_core_topics = 2
+max_quiz_items = 3
+require_explicit_unverified_platform_rule_warning = true
+
+[[homophone_rules]]
+wrong = "标准做业流程"
+canonical = "标准作业流程"
+context_keywords = ["SOP", "流程", "步骤"]
+require_visual_or_context = true
+reason = "常见口播同音字（做业 -> 作业）"

@@ -485,6 +485,67 @@ def _find_manual_sidecar_subtitle(video_path: Path, preferred_lang: str) -> tupl
     return candidates[0][1], candidates[0][2]
 
 
+def resolve_external_subtitle_sha256(
+    video_path: Path | None,
+    preferred_lang: str,
+    explicit_subtitle_path: Path | None = None,
+) -> tuple[Path | None, str | None]:
+    """Return ``(subtitle_path, sha256_hex)`` for an explicit or sidecar manual subtitle if present."""
+    import hashlib
+
+    target: Path | None = None
+    if explicit_subtitle_path is not None:
+        if not explicit_subtitle_path.is_file():
+            raise FileNotFoundError(f"Explicit subtitle file not found: {explicit_subtitle_path}")
+        target = explicit_subtitle_path
+    elif video_path is not None and video_path.is_file():
+        hit = _find_manual_sidecar_subtitle(video_path, preferred_lang)
+        if hit is not None:
+            target = hit[0]
+
+    if target is None:
+        return None, None
+
+    h = hashlib.sha256()
+    with target.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return target, h.hexdigest()
+
+
+def resolve_whisper_model_revision(model_name: str, model_cache_dir: Path) -> str:
+    """Resolve actual cached HuggingFace snapshot revision SHA for ``faster-whisper-<model_name>``."""
+    clean_name = (model_name or "small").strip()
+    repo_dir = model_cache_dir / f"models--Systran--faster-whisper-{clean_name}"
+    ref_main = repo_dir / "refs" / "main"
+    if ref_main.is_file():
+        rev = ref_main.read_text(encoding="utf-8", errors="replace").strip()
+        if rev:
+            return rev
+    snaps_dir = repo_dir / "snapshots"
+    if snaps_dir.is_dir():
+        snaps = sorted(p.name for p in snaps_dir.iterdir() if p.is_dir())
+        if snaps:
+            return snaps[-1]
+    return "uncached_or_custom"
+
+
+def get_canonical_transcribe_params(preferred_device: str, language: str) -> dict[str, object]:
+    """Return canonical ASR decoding parameters used for cache deduplication fingerprinting (A2)."""
+    lang_norm = (language or "zh").split("-")[0].lower()
+    return {
+        "beam_size": 5,
+        "vad_filter": True,
+        "min_silence_duration_ms": 500,
+        "condition_on_previous_text": False,
+        "preferred_device": (preferred_device or "auto").strip().lower(),
+        "initial_prompt_profile": "zh_simplified_v1" if lang_norm == "zh" else "default_none",
+    }
+
+
 def _extract_embedded_subtitle(
     video_path: Path,
     metadata: MediaMetadata,

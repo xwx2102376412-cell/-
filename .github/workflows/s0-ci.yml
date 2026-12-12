@@ -1,4 +1,4 @@
-name: S0-S1 Windows Verification
+name: S0-S2 Windows Verification
 
 on:
   push:
@@ -98,7 +98,7 @@ jobs:
       - name: Run full pytest suite with synthetic media & temporary Vault
         shell: powershell
         run: |
-          .\.venv\Scripts\python.exe -m pytest -v --junitxml=logs/s1-test-results.xml
+          .\.venv\Scripts\python.exe -m pytest -v --junitxml=logs/s2-test-results.xml
 
       - name: Run repository upload security & privacy gate
         shell: powershell

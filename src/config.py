@@ -1,4 +1,4 @@
-"""Unified TOML configuration loader and validator for Video-to-Obsidian (S0).
+"""Unified TOML configuration loader and validator for Video-to-Obsidian (S0-S2).
 
 Provides a single canonical configuration parser for both Python modules and
 PowerShell scripts (via ``python -m src.config --json``), eliminating regex
@@ -24,6 +24,7 @@ from .paths import (
 
 ALLOWED_REVIEW_MODES: frozenset[str] = frozenset({"auto_audit_gate", "manual_confirm"})
 ALLOWED_RETENTION_MODES: frozenset[str] = frozenset({"keep_original", "move_to_archive_keep_file"})
+ALLOWED_ONLINE_VIDEO_POLICIES: frozenset[str] = frozenset({"disabled", "verified_platforms_only"})
 
 
 class ConfigValidationError(ValueError):
@@ -52,6 +53,8 @@ class Settings:
     allow_cloud_media_upload: bool
     allow_browser_cookies: bool
     allow_overwrite_existing_notes: bool
+    online_video_policy: str = "disabled"
+    default_domain: str = "general"
 
     def to_json_dict(self) -> dict[str, object]:
         return {
@@ -67,12 +70,14 @@ class Settings:
             "logs_dir": str(self.logs_dir),
             "model_cache_dir": str(self.model_cache_dir),
             "default_language": self.default_language,
+            "default_domain": self.default_domain,
             "review_mode": self.review_mode,
             "watch_enabled": self.watch_enabled,
             "source_video_retention": self.source_video_retention,
             "allow_cloud_media_upload": self.allow_cloud_media_upload,
             "allow_browser_cookies": self.allow_browser_cookies,
             "allow_overwrite_existing_notes": self.allow_overwrite_existing_notes,
+            "online_video_policy": self.online_video_policy,
         }
 
 
@@ -109,13 +114,18 @@ def _require_str(section: dict[str, object], key: str) -> str:
     return val
 
 
+def _optional_str(section: dict[str, object], key: str, default: str) -> str:
+    if key not in section:
+        return default
+    return _require_str(section, key)
+
+
 def _parse_and_normalize_path(base_root: Path, key: str, raw_value: str) -> Path:
     """Validate Windows/POSIX path syntax and resolve lexically against ``base_root``."""
     if raw_value.startswith("\\\\"):
         raise ConfigValidationError(f"UNC network path is not allowed for '{key}': {raw_value!r}")
 
     win_p = PureWindowsPath(raw_value)
-    # Reject drive-relative paths like 'C:foo' AND drive-less rooted paths like '\foo' on Windows.
     if win_p.drive and not win_p.root:
         raise ConfigValidationError(
             f"Windows drive-relative path is forbidden for '{key}': {raw_value!r}"
@@ -125,8 +135,6 @@ def _parse_and_normalize_path(base_root: Path, key: str, raw_value: str) -> Path
             f"Drive-less rooted path is forbidden on Windows for '{key}': {raw_value!r}"
         )
 
-    # Validate each non-anchor segment (allow '.' and '..' in config relative expressions like
-    # '../Obsidian-Knowledge-Vault', while forbidding illegal chars, ADS ':', reserved names, trailing space/dot).
     raw_body = raw_value[len(win_p.anchor) :] if win_p.anchor else raw_value
     if raw_body and raw_body not in (".", ".."):
         for part in raw_body.replace("\\", "/").split("/"):
@@ -169,12 +177,7 @@ def load_settings(
     *,
     project_root_override: Path | str | None = None,
 ) -> Settings:
-    """Load and strictly validate project settings from TOML configuration.
-
-    Resolution priority when ``config_path`` is omitted:
-    1. ``<repo_root>/config/settings.toml`` (if file exists; errors NEVER silently fall back)
-    2. ``<repo_root>/config/settings.example.toml``
-    """
+    """Load and strictly validate project settings from TOML configuration."""
     inferred_repo_root = (
         Path(os.path.abspath(project_root_override))
         if project_root_override is not None
@@ -226,7 +229,6 @@ def load_settings(
 
     raw_project_root = _require_str(paths_sec, "project_root")
     if project_root_override is not None:
-        # Still validate raw_project_root syntax so malformed configs are caught even with override.
         _parse_and_normalize_path(base_anchor, "project_root", raw_project_root)
         project_root = _parse_and_normalize_path(base_anchor, "project_root_override", str(project_root_override))
     else:
@@ -248,7 +250,6 @@ def load_settings(
         project_root, "model_cache_dir", _require_str(paths_sec, "model_cache_dir")
     )
 
-    # Rule 3: All runtime directories must reside strictly inside authorized project_root.
     runtime_dirs: dict[str, Path] = {
         "inbox_dir": inbox_dir,
         "workspace_dir": workspace_dir,
@@ -265,7 +266,6 @@ def load_settings(
                 f"Runtime directory '{name}' ({rdir}) must stay strictly inside project_root ({project_root})."
             )
 
-    # Rule 4a: Formal Vault must NEVER overlap with project_root or any runtime directory.
     if _paths_overlap(vault_path, project_root):
         raise ConfigValidationError(
             f"vault_path ({vault_path}) must not overlap with project_root ({project_root}) or runtime directories."
@@ -276,8 +276,6 @@ def load_settings(
                 f"vault_path ({vault_path}) must not overlap with runtime directory '{name}' ({rdir})."
             )
 
-    # Rule 4b: Distinct pipeline stage directories must not overlap with each other
-    # (model_cache_dir is allowed to be a strict subdirectory of data_dir, e.g. data/models).
     top_stage_dirs = [
         ("inbox_dir", inbox_dir),
         ("workspace_dir", workspace_dir),
@@ -306,6 +304,9 @@ def load_settings(
             )
 
     default_language = _require_str(general_sec, "default_language")
+    default_domain = _optional_str(general_sec, "default_domain", "general")
+    validate_single_segment_name(default_domain)
+
     review_mode = _require_str(workflow_sec, "review_mode")
     if review_mode not in ALLOWED_REVIEW_MODES:
         raise ConfigValidationError(
@@ -323,6 +324,12 @@ def load_settings(
     allow_cloud_media_upload = _require_bool(security_sec, "allow_cloud_media_upload")
     allow_browser_cookies = _require_bool(security_sec, "allow_browser_cookies")
     allow_overwrite_existing_notes = _require_bool(security_sec, "allow_overwrite_existing_notes")
+    online_video_policy = _optional_str(security_sec, "online_video_policy", "disabled")
+    if online_video_policy not in ALLOWED_ONLINE_VIDEO_POLICIES:
+        raise ConfigValidationError(
+            f"Invalid online_video_policy {online_video_policy!r}; "
+            f"allowed values: {sorted(ALLOWED_ONLINE_VIDEO_POLICIES)}."
+        )
 
     return Settings(
         config_file=cfg_file,
@@ -343,6 +350,8 @@ def load_settings(
         allow_cloud_media_upload=allow_cloud_media_upload,
         allow_browser_cookies=allow_browser_cookies,
         allow_overwrite_existing_notes=allow_overwrite_existing_notes,
+        online_video_policy=online_video_policy,
+        default_domain=default_domain,
     )
 
 

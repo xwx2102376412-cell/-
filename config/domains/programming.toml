@@ -1,0 +1,33 @@
+# 软件开发与编程工程领域配置 (programming)
+domain_id = "programming"
+display_name = "编程与软件工程"
+description = "适用于Python、前后端开发、系统架构、数据库、自动化测试与DevOps课程。"
+default_tags = ["编程", "软件工程"]
+
+canonical_terms = [
+  "Python",
+  "PowerShell",
+  "SQLite",
+  "Git",
+  "GitHub Actions",
+  "Pytest",
+  "Pydantic",
+  "FFmpeg",
+  "API",
+  "幂等性",
+  "并发互斥",
+  "单元测试",
+]
+
+[extraction_preferences]
+prefer_visual_for_tables_and_ui = true
+max_quiz_core_topics = 2
+max_quiz_items = 3
+require_explicit_unverified_platform_rule_warning = true
+
+[[homophone_rules]]
+wrong = "密等性"
+canonical = "幂等性"
+context_keywords = ["接口", "重试", "请求", "脚本"]
+require_visual_or_context = true
+reason = "软件工程术语“幂等性”常见语音同音误识"

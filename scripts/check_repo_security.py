@@ -86,6 +86,10 @@ FORBIDDEN_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(^|/)screenshots(/|$)", re.IGNORECASE),
     re.compile(r"(^|/)[^/]*transcript[^/]*\.json$", re.IGNORECASE),
     re.compile(r"(^|/)[^/]*timeline[^/]*\.json$", re.IGNORECASE),
+    re.compile(r"(^|/)knowledge_bundle\.json$", re.IGNORECASE),
+    re.compile(r"(^|/)correction_log\.json$", re.IGNORECASE),
+    re.compile(r"(^|/)evidence_map\.json$", re.IGNORECASE),
+    re.compile(r"(^|/)review_report\.json$", re.IGNORECASE),
     re.compile(r"(^|/)[^/]*cookies[^/]*\.txt$", re.IGNORECASE),
     re.compile(r"(^|/)[^/]*credentials[^/]*\.json$", re.IGNORECASE),
 )

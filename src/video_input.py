@@ -1,13 +1,26 @@
-"""Local video validation, FFprobe metadata inspection, and safe online URL acquisition (Task D).
+"""Local video validation, FFprobe metadata inspection, and hardened online URL acquisition (S1 + S2 A1).
 
 Security invariants:
 - Original local video files are opened strictly read-only and NEVER modified or deleted.
 - Input paths must be explicitly supplied by the user or reside in configured ``inbox_dir``;
   whole-disk scanning is strictly prohibited.
 - Symlinks, NTFS junctions, reparse points, and Vault-internal paths are rejected as media inputs.
-- Online URL acquisition via ``yt-dlp`` strictly forbids ``--cookies-from-browser`` / ``--cookies``;
-  authentication walls, bot checks, CAPTCHAs, or HTTP 401/403/429 challenges raise
-  ``SourceBlockedError`` (status ``blocked``) without attempting any bypass.
+- Online URL acquisition (hardened in S2 A1):
+  1. Defaults to **disabled** (``online_video_policy = "disabled"``) unless explicitly configured
+     to ``"verified_platforms_only"``.
+  2. Always passes ``--ignore-config`` (``--no-config``) and ``YTDLP_NO_CONFIG=1`` so user/system
+     ``yt-dlp.conf`` files or plugins can never inject cookies, proxies, or post-processors.
+  3. Enforces a strict parameter allowlist (``ALLOWED_EXTRA_YTDLP_FLAGS``); arbitrary CLI flags,
+     browser cookies, proxy overrides, and external execution flags are rejected with
+     ``SecurityPolicyViolationError``.
+  4. Enforces download size (<= 1 GiB), media duration (<= 2 hours), socket/process timeouts,
+     and minimum free disk space (>= 2 GiB) before downloading.
+  5. Performs pre-request DNS IP validation and post-extraction redirect/media URL checks.
+     **Honest SSRF Limitation Disclosure (A1.7)**: Application-layer ``getaddrinfo`` pre-checks
+     mitigate literal private/loopback IPs and static internal DNS records, but **cannot**
+     constitute a complete SSRF defense against mid-flight HTTP 30x redirects or low-TTL DNS
+     rebinding inside ``yt-dlp``'s internal HTTP transport—which is why online downloading is
+     disabled by default and restricted to verified public video platforms when enabled.
 """
 
 from __future__ import annotations
@@ -16,7 +29,9 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +54,53 @@ SUPPORTED_VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-DEFAULT_MAX_VIDEO_BYTES: int = 25 * 1024 * 1024 * 1024  # 25 GB safety ceiling
+DEFAULT_MAX_VIDEO_BYTES: int = 25 * 1024 * 1024 * 1024  # 25 GB local file safety ceiling
+
+# S2 A1 Online acquisition safety ceilings
+MAX_ONLINE_DOWNLOAD_BYTES: int = 1 * 1024 * 1024 * 1024  # 1 GiB
+MAX_ONLINE_DURATION_SECONDS: float = 7200.0  # 2 hours
+MIN_REQUIRED_FREE_DISK_BYTES: int = 2 * 1024 * 1024 * 1024  # 2 GiB
+ONLINE_SOCKET_TIMEOUT_SECONDS: int = 20
+MAX_ONLINE_SUBPROCESS_TIMEOUT_SECONDS: int = 300
+
+VERIFIED_ONLINE_PLATFORM_HOSTS: frozenset[str] = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+        "bilibili.com",
+        "www.bilibili.com",
+        "b23.tv",
+        "vimeo.com",
+        "www.vimeo.com",
+        "player.vimeo.com",
+    }
+)
+
+# Strict allowlist of extra yt-dlp flags: flag -> whether it takes 1 validated scalar value
+ALLOWED_EXTRA_YTDLP_FLAGS: dict[str, str] = {
+    "--socket-timeout": "positive_int",
+    "--retries": "nonneg_int",
+    "--sub-langs": "lang_list",
+}
+
+_FORBIDDEN_YTDLP_SUBSTRINGS: tuple[str, ...] = (
+    "--cookies",
+    "cookies-from-browser",
+    "--proxy",
+    "--geo-verification-proxy",
+    "--source-address",
+    "--exec",
+    "--config-location",
+    "--plugin-dirs",
+    "--external-downloader",
+    "--postprocessor-args",
+    "--load-info-json",
+    "--batch-file",
+)
+
+_LANG_LIST_RE = re.compile(r"^[A-Za-z0-9_,.-]{1,48}$")
 
 
 class VideoInputError(ValueError):
@@ -47,7 +108,7 @@ class VideoInputError(ValueError):
 
 
 class UnauthorizedMediaPathError(VideoInputError):
-    """Raised when an input path violates authorization or boundary constraints."""
+    """Raised when an input path or URL target violates authorization or boundary constraints."""
 
 
 class CorruptedMediaError(VideoInputError):
@@ -55,7 +116,7 @@ class CorruptedMediaError(VideoInputError):
 
 
 class SecurityPolicyViolationError(VideoInputError):
-    """Raised when prohibited flags (such as browser cookie extraction) are requested."""
+    """Raised when prohibited flags, unapproved arguments, or disabled online features are invoked."""
 
 
 class SourceBlockedError(RuntimeError):
@@ -362,7 +423,6 @@ def probe_local_video(
         raise CorruptedMediaError(f"Invalid or zero duration detected in '{verified_file.name}'.")
 
     video_streams_raw = [s for s in streams if s.get("codec_type") == "video"]
-    # Filter out attached cover-art MJPEG/PNG pictures when identifying primary video stream
     real_video_streams = [
         s
         for s in video_streams_raw
@@ -462,15 +522,123 @@ def probe_local_video(
     )
 
 
-def validate_online_url(url: str, *, extra_ytdlp_args: list[str] | None = None) -> str:
-    """Validate URL scheme, block SSRF local targets, and hard-reject browser cookie flags."""
-    if extra_ytdlp_args:
-        for arg in extra_ytdlp_args:
-            low_arg = arg.strip().lower()
-            if "--cookies" in low_arg or "cookies-from-browser" in low_arg:
+def validate_ytdlp_extra_args(extra_ytdlp_args: list[str] | None) -> list[str]:
+    """Validate optional yt-dlp flags against a strict security allowlist (S2 A1.2 & A1.3)."""
+    if not extra_ytdlp_args:
+        return []
+
+    sanitized: list[str] = []
+    idx = 0
+    while idx < len(extra_ytdlp_args):
+        raw_arg = str(extra_ytdlp_args[idx]).strip()
+        low_arg = raw_arg.lower()
+        for banned in _FORBIDDEN_YTDLP_SUBSTRINGS:
+            if banned in low_arg:
                 raise SecurityPolicyViolationError(
-                    "Browser cookie access (--cookies / --cookies-from-browser) is strictly prohibited."
+                    f"Prohibited yt-dlp option ({banned}) is strictly forbidden by security policy: {raw_arg!r}"
                 )
+
+        if "=" in raw_arg:
+            flag_part, _, val_part = raw_arg.partition("=")
+        else:
+            flag_part = raw_arg
+            val_part = None
+
+        rule = ALLOWED_EXTRA_YTDLP_FLAGS.get(flag_part)
+        if rule is None:
+            raise SecurityPolicyViolationError(
+                f"Arbitrary yt-dlp argument {raw_arg!r} is forbidden; allowed flags: {sorted(ALLOWED_EXTRA_YTDLP_FLAGS)}"
+            )
+
+        if val_part is None:
+            if idx + 1 >= len(extra_ytdlp_args):
+                raise SecurityPolicyViolationError(f"yt-dlp flag {flag_part!r} requires an explicit value.")
+            idx += 1
+            val_part = str(extra_ytdlp_args[idx]).strip()
+
+        if rule == "positive_int":
+            if not val_part.isdigit() or not (1 <= int(val_part) <= 120):
+                raise SecurityPolicyViolationError(
+                    f"Invalid value {val_part!r} for {flag_part} (expected integer 1..120)."
+                )
+        elif rule == "nonneg_int":
+            if not val_part.isdigit() or not (0 <= int(val_part) <= 5):
+                raise SecurityPolicyViolationError(
+                    f"Invalid value {val_part!r} for {flag_part} (expected integer 0..5)."
+                )
+        elif rule == "lang_list":
+            if not _LANG_LIST_RE.match(val_part):
+                raise SecurityPolicyViolationError(f"Invalid subtitle language specifier: {val_part!r}")
+
+        sanitized.extend([flag_part, val_part])
+        idx += 1
+
+    return sanitized
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    targets = [ip_obj]
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        targets.append(mapped)
+    return any(
+        t.is_loopback
+        or t.is_private
+        or t.is_link_local
+        or t.is_multicast
+        or t.is_reserved
+        or t.is_unspecified
+        for t in targets
+    )
+
+
+def check_hostname_dns_ips(host: str) -> list[str]:
+    """Resolve ``host`` via OS DNS and reject any private, loopback, link-local, or reserved IP.
+
+    Note (A1.7): Pre-flight DNS resolution catches static internal DNS names and literal IPs,
+    but does NOT eliminate TOCTOU DNS rebinding or internal HTTP redirects inside yt-dlp.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise VideoInputError(f"DNS resolution failed for host {host!r}: {exc}") from exc
+
+    resolved_ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        raw_ip = str(sockaddr[0]).split("%")[0]
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise UnauthorizedMediaPathError(f"Unparseable resolved IP {raw_ip!r} for {host!r}") from exc
+        if _is_disallowed_ip(ip_obj):
+            raise UnauthorizedMediaPathError(
+                f"DNS for {host!r} resolved to forbidden non-public IP address: {raw_ip}"
+            )
+        if raw_ip not in resolved_ips:
+            resolved_ips.append(raw_ip)
+
+    if not resolved_ips:
+        raise VideoInputError(f"DNS resolution returned zero usable IP addresses for {host!r}.")
+    return resolved_ips
+
+
+def is_verified_online_platform_host(host: str) -> bool:
+    clean_host = (host or "").strip().lower().rstrip(".")
+    return clean_host in VERIFIED_ONLINE_PLATFORM_HOSTS
+
+
+def validate_online_url(
+    url: str,
+    *,
+    extra_ytdlp_args: list[str] | None = None,
+    require_verified_platform: bool = False,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate URL scheme, block literal/static-DNS non-public targets, and enforce flag allowlist."""
+    validate_ytdlp_extra_args(extra_ytdlp_args)
 
     clean = (url or "").strip()
     if not clean:
@@ -481,27 +649,32 @@ def validate_online_url(url: str, *, extra_ytdlp_args: list[str] | None = None) 
         raise UnauthorizedMediaPathError(
             f"Only http:// and https:// video URLs are permitted, got scheme {parsed.scheme!r}."
         )
-    host = (parsed.hostname or "").strip().lower()
+    if parsed.username or parsed.password:
+        raise UnauthorizedMediaPathError("Embedded credentials in online video URLs are forbidden.")
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise VideoInputError(f"URL is missing a valid hostname: {clean!r}")
 
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
-        raise UnauthorizedMediaPathError(f"Localhost / loopback URLs are forbidden: {host}")
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".lan")):
+        raise UnauthorizedMediaPathError(f"Localhost / internal domain URLs are forbidden: {host}")
 
     try:
         ip_obj = ipaddress.ip_address(host)
     except ValueError:
-        # Hostname is a domain name rather than a literal IP address.
         ip_obj = None
 
-    if ip_obj is not None and (
-        ip_obj.is_loopback
-        or ip_obj.is_private
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-    ):
+    if ip_obj is not None and _is_disallowed_ip(ip_obj):
         raise UnauthorizedMediaPathError(f"Private, loopback, or reserved IP URL is forbidden: {host}")
+
+    if require_verified_platform and not is_verified_online_platform_host(host):
+        raise UnauthorizedMediaPathError(
+            f"Host {host!r} is not in VERIFIED_ONLINE_PLATFORM_HOSTS "
+            f"({sorted(VERIFIED_ONLINE_PLATFORM_HOSTS)})."
+        )
+
+    if resolve_dns and ip_obj is None:
+        check_hostname_dns_ips(host)
 
     return clean
 
@@ -537,34 +710,107 @@ def _classify_ytdlp_failure(stderr_text: str) -> None:
     raise VideoInputError(f"yt-dlp failed to acquire online video: {stderr_text.strip()[:350]}")
 
 
+def _validate_extracted_remote_targets(remote_info: dict[str, object], *, resolve_dns: bool = True) -> None:
+    """Inspect yt-dlp resolved webpage_url & direct stream URLs for unsafe redirect targets (A1.4)."""
+    webpage_url = remote_info.get("webpage_url")
+    if isinstance(webpage_url, str) and webpage_url.strip():
+        # Check literal scheme/IP first, then enforce verified platform allowlist BEFORE sending DNS queries
+        validate_online_url(webpage_url.strip(), require_verified_platform=False, resolve_dns=False)
+        wp_host = (urlparse(webpage_url.strip()).hostname or "").strip().lower().rstrip(".")
+        if not is_verified_online_platform_host(wp_host):
+            raise UnauthorizedMediaPathError(
+                f"Redirected webpage_url left verified platform allowlist: {wp_host!r}"
+            )
+
+    candidate_urls: list[str] = []
+    for key in ("webpage_url", "original_url", "url"):
+        val = remote_info.get(key)
+        if isinstance(val, str) and val.strip():
+            candidate_urls.append(val.strip())
+
+    for req_item in remote_info.get("requested_downloads") or []:
+        if isinstance(req_item, dict) and isinstance(req_item.get("url"), str):
+            candidate_urls.append(str(req_item["url"]).strip())
+
+    for c_url in candidate_urls:
+        validate_online_url(c_url, require_verified_platform=False, resolve_dns=resolve_dns)
+
+
 def acquire_online_video(
     url: str,
     download_dir: Path,
     settings: Settings,
     *,
     extra_ytdlp_args: list[str] | None = None,
-    timeout_s: int = 300,
+    timeout_s: int = MAX_ONLINE_SUBPROCESS_TIMEOUT_SECONDS,
+    max_download_bytes: int = MAX_ONLINE_DOWNLOAD_BYTES,
+    max_duration_s: float = MAX_ONLINE_DURATION_SECONDS,
+    min_free_disk_bytes: int = MIN_REQUIRED_FREE_DISK_BYTES,
 ) -> tuple[MediaMetadata, dict[str, object]]:
-    """Safely download a public online video (<=720p) and probe metadata without browser cookies."""
+    """Safely download a public online video under strict S2 A1 policy & resource limits."""
     if settings.allow_browser_cookies:
         raise SecurityPolicyViolationError(
-            "Configuration allow_browser_cookies=true violates S1 security policy and is rejected."
+            "Configuration allow_browser_cookies=true violates security policy and is rejected."
         )
-    clean_url = validate_online_url(url, extra_ytdlp_args=extra_ytdlp_args)
+
+    sanitized_extra = validate_ytdlp_extra_args(extra_ytdlp_args)
+
+    # A1.6: Default disabled unless explicitly configured to verified_platforms_only
+    policy = getattr(settings, "online_video_policy", "disabled")
+    if policy == "disabled":
+        raise SourceBlockedError(
+            "online_video_disabled_by_policy",
+            "Online video download is disabled by default (online_video_policy='disabled') because "
+            "application-layer checks alone cannot guarantee full network/redirect SSRF isolation. "
+            "Use local video input or explicitly configure online_video_policy='verified_platforms_only'.",
+        )
+    if policy != "verified_platforms_only":
+        raise SecurityPolicyViolationError(f"Unsupported online_video_policy: {policy!r}")
+
+    # Syntax & verified-platform host check first (offline-safe), then local disk space check, then live DNS check
+    clean_url = validate_online_url(
+        url,
+        extra_ytdlp_args=sanitized_extra,
+        require_verified_platform=True,
+        resolve_dns=False,
+    )
+
+    download_dir.mkdir(parents=True, exist_ok=True)
+    disk_free = shutil.disk_usage(download_dir).free
+    if disk_free < min_free_disk_bytes:
+        raise VideoInputError(
+            f"Insufficient free disk space for online video download ({disk_free} < {min_free_disk_bytes} bytes)."
+        )
+
+    validate_online_url(
+        clean_url,
+        extra_ytdlp_args=sanitized_extra,
+        require_verified_platform=True,
+        resolve_dns=True,
+    )
 
     ytdlp_bin = shutil.which("yt-dlp") or str(settings.project_root / ".venv" / "Scripts" / "yt-dlp.exe")
     if not Path(ytdlp_bin).is_file():
         raise RuntimeError("yt-dlp is not installed in .venv or PATH.")
 
-    download_dir.mkdir(parents=True, exist_ok=True)
+    eff_timeout = max(15, min(int(timeout_s), MAX_ONLINE_SUBPROCESS_TIMEOUT_SECONDS))
+    safe_env = {k: v for k, v in os.environ.items() if k.upper() not in ("YTDLP_CONFIG_DIRS",)}
+    safe_env["YTDLP_NO_CONFIG"] = "1"
+
+    common_hardened_flags = [
+        "--ignore-config",
+        "--no-cookies-from-browser",
+        "--no-playlist",
+        "--socket-timeout",
+        str(ONLINE_SOCKET_TIMEOUT_SECONDS),
+    ]
 
     meta_cmd = [
         ytdlp_bin,
-        "--no-cookies-from-browser",
+        *common_hardened_flags,
         "--dump-json",
         "--skip-download",
-        "--no-playlist",
-        *(extra_ytdlp_args or []),
+        *sanitized_extra,
         clean_url,
     ]
     meta_proc = subprocess.run(
@@ -573,7 +819,8 @@ def acquire_online_video(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=60,
+        timeout=min(60, eff_timeout),
+        env=safe_env,
         check=False,
     )
     if meta_proc.returncode != 0:
@@ -585,18 +832,33 @@ def acquire_online_video(
     except (StopIteration, json.JSONDecodeError) as exc:
         raise VideoInputError("yt-dlp returned unparseable metadata JSON.") from exc
 
+    _validate_extracted_remote_targets(remote_info)
+
+    est_dur = remote_info.get("duration")
+    if isinstance(est_dur, (int, float)) and float(est_dur) > max_duration_s:
+        raise VideoInputError(
+            f"Online video duration ({est_dur}s) exceeds maximum allowed limit ({max_duration_s}s)."
+        )
+    for size_key in ("filesize", "filesize_approx"):
+        est_sz = remote_info.get(size_key)
+        if isinstance(est_sz, (int, float)) and int(est_sz) > max_download_bytes:
+            raise VideoInputError(
+                f"Online video estimated size ({int(est_sz)} bytes) exceeds limit ({max_download_bytes} bytes)."
+            )
+
     out_tmpl = str(download_dir / "online_media.%(ext)s")
     dl_cmd = [
         ytdlp_bin,
-        "--no-cookies-from-browser",
-        "--no-playlist",
+        *common_hardened_flags,
+        "--max-filesize",
+        str(max_download_bytes),
         "-f",
         "bv*[height<=720]+ba/b[height<=720]/b",
         "--merge-output-format",
         "mp4",
         "-o",
         out_tmpl,
-        *(extra_ytdlp_args or []),
+        *sanitized_extra,
         clean_url,
     ]
     dl_proc = subprocess.run(
@@ -605,7 +867,8 @@ def acquire_online_video(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout_s,
+        timeout=eff_timeout,
+        env=safe_env,
         check=False,
     )
     if dl_proc.returncode != 0:
@@ -619,12 +882,24 @@ def acquire_online_video(
     if not candidates:
         raise VideoInputError("yt-dlp finished without producing a supported local video file.")
 
+    downloaded = candidates[0]
+    if downloaded.stat().st_size > max_download_bytes:
+        downloaded.unlink(missing_ok=True)
+        raise VideoInputError(
+            f"Downloaded online video exceeded maximum size limit ({max_download_bytes} bytes)."
+        )
+
     media_meta = probe_local_video(
-        candidates[0],
+        downloaded,
         settings,
         explicit_user_input=True,
         extra_allowed_roots=(download_dir,),
         source_type="online_url",
         original_url=clean_url,
     )
+    if media_meta.duration_s > max_duration_s:
+        downloaded.unlink(missing_ok=True)
+        raise VideoInputError(
+            f"Probed online video duration ({media_meta.duration_s}s) exceeded limit ({max_duration_s}s)."
+        )
     return media_meta, remote_info

@@ -1,8 +1,8 @@
 # ============================================================================
 # Video-to-Obsidian .gitignore (Permanent Security & Privacy Gate S0-S5)
 # Enforces Section 6.4 of AGENTS.md: strictly blocks media, transcripts,
-# keyframes, Vault notes, model weights, venv, credentials, private configs,
-# unredacted reports/logs, SQLite DBs, and temporary workspace files.
+# keyframes, S2 review drafts, Vault notes, model weights, venv, credentials,
+# private configs, unredacted reports/logs, SQLite DBs, and workspace files.
 # ============================================================================
 
 # 1. Python virtual environment & caches
@@ -51,7 +51,7 @@ inbox/*
 *.opus
 *.flac
 
-# 4. Real course subtitles & transcription data
+# 4. Real course subtitles, transcription & S2 knowledge draft data
 *.srt
 *.vtt
 *.ass
@@ -59,6 +59,10 @@ inbox/*
 *.lrc
 *transcript*.json
 *timeline*.json
+knowledge_bundle.json
+correction_log.json
+evidence_map.json
+review_report.json
 *captions*
 
 # 5. Video keyframes & private screenshots
@@ -75,7 +79,7 @@ screenshots/
 Obsidian-Knowledge-Vault/
 .obsidian/
 
-# 7. Whisper & ML model weights / caches
+# 7. Whisper & ML model weights / caches / cross-process locks
 data/*
 !data/.gitkeep
 models/
@@ -86,6 +90,7 @@ models/
 *.pth
 *.ckpt
 *.safetensors
+*.lock
 
 # 8. SQLite runtime databases
 *.db
@@ -101,7 +106,7 @@ logs/*
 *.log
 *unredacted*
 
-# 10. Intermediate & temporary processing directories/files
+# 10. Intermediate, review draft & temporary processing directories/files
 workspace/*
 !workspace/.gitkeep
 review/*

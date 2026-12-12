@@ -216,6 +216,7 @@ $RequiredProjectDirs = @(
     "src",
     "scripts",
     "config",
+    "config\domains",
     "inbox",
     "workspace",
     "workspace\jobs",
